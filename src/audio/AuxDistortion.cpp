@@ -9,24 +9,49 @@ namespace bsl {
 
 struct AuxDistortion::Convolution
 {
-    static constexpr std::size_t block = 512, size = 1024;
-    struct alignas(64) Buffer { std::array<float, size> samples {}; };
+    struct Buffer {
+        struct Delete { void operator()(float* p) const noexcept { ::operator delete[](p, std::align_val_t {64}); } };
+        std::unique_ptr<float[], Delete> samples;
+        void allocate(std::size_t n) { samples.reset(static_cast<float*>(::operator new[](n * sizeof(float), std::align_val_t {64}))); std::fill_n(samples.get(), n, 0.0f); }
+    };
+    std::size_t block = 8, size = 32;
     std::array<Buffer, 2> input, spectrum, overlap;
     Buffer frequency, product, output, scratch;
-    void* setup = chowdsp::fft::fft_new_setup(size, chowdsp::fft::FFT_REAL, true);
+    void* setup = nullptr;
+    explicit Convolution(std::size_t maximumBlockSize = 512)
+    {
+        while (block < maximumBlockSize && block < (1u << 20)) block *= 2;
+        resize(block * (block <= 128 ? 4 : 2));
+    }
+    void resize(std::size_t n)
+    {
+        if (setup) chowdsp::fft::fft_destroy_setup(setup);
+        size = n;
+        setup = chowdsp::fft::fft_new_setup(size, chowdsp::fft::FFT_REAL, true);
+        for (auto* buffers : {&input, &spectrum, &overlap})
+            for (auto& buffer : *buffers) buffer.allocate(size);
+        for (auto* buffer : {&frequency, &product, &output, &scratch}) buffer->allocate(size);
+    }
     std::size_t offset = 0;
     ~Convolution() { if (setup) chowdsp::fft::fft_destroy_setup(setup); }
-    void reset() noexcept { input = {}; overlap = {}; offset = 0; }
+    void reset() noexcept {
+        for (auto* buffers : {&input, &overlap})
+            for (auto& buffer : *buffers) std::fill_n(buffer.samples.get(), size, 0.0f);
+        offset = 0;
+    }
     void setResponse(const std::array<std::vector<float>, 2>& response)
     {
-        spectrum = {};
+        auto requiredSize = block * (block <= 128 ? 4 : 2);
+        while (requiredSize < block + response[0].size()) requiredSize *= 2;
+        if (requiredSize != size) resize(requiredSize);
+        for (auto& buffer : spectrum) std::fill_n(buffer.samples.get(), size, 0.0f);
         if (!setup || response[0].empty()) return;
         for (std::size_t ch = 0; ch < 2; ++ch)
         {
-            output.samples.fill(0);
-            std::copy(response[ch].begin(), response[ch].end(), output.samples.begin());
-            chowdsp::fft::fft_transform_unordered(setup, output.samples.data(),
-                spectrum[ch].samples.data(), scratch.samples.data(), chowdsp::fft::FFT_FORWARD);
+            std::fill_n(output.samples.get(), size, 0.0f);
+            std::copy(response[ch].begin(), response[ch].end(), output.samples.get());
+            chowdsp::fft::fft_transform_unordered(setup, output.samples.get(),
+                spectrum[ch].samples.get(), scratch.samples.get(), chowdsp::fft::FFT_FORWARD);
         }
     }
     void process(float* left, float* right, std::size_t frames) noexcept
@@ -38,20 +63,22 @@ struct AuxDistortion::Convolution
             const auto count = std::min(block - offset, frames - start);
             for (std::size_t ch = 0; ch < 2; ++ch)
             {
-                std::copy_n(channels[ch] + start, count, input[ch].samples.data() + offset);
-                fft_transform_unordered(setup, input[ch].samples.data(), frequency.samples.data(),
-                                        scratch.samples.data(), FFT_FORWARD);
-                product.samples.fill(0);
-                fft_convolve_unordered(setup, frequency.samples.data(), spectrum[ch].samples.data(),
-                                       product.samples.data(), 1.0f / static_cast<float>(size));
-                fft_transform_unordered(setup, product.samples.data(), output.samples.data(),
-                                        scratch.samples.data(), FFT_BACKWARD);
+                std::copy_n(channels[ch] + start, count, input[ch].samples.get() + offset);
+                fft_transform_unordered(setup, input[ch].samples.get(), frequency.samples.get(),
+                                        scratch.samples.get(), FFT_FORWARD);
+                std::fill_n(product.samples.get(), size, 0.0f);
+                fft_convolve_unordered(setup, frequency.samples.get(), spectrum[ch].samples.get(),
+                                       product.samples.get(), 1.0f / static_cast<float>(size));
+                fft_transform_unordered(setup, product.samples.get(), output.samples.get(),
+                                        scratch.samples.get(), FFT_BACKWARD);
                 for (std::size_t i = 0; i < count; ++i)
                     channels[ch][start + i] = output.samples[offset + i] + overlap[ch].samples[offset + i];
                 if (offset + count == block)
                 {
-                    std::copy_n(output.samples.data() + block, block, overlap[ch].samples.data());
-                    input[ch].samples.fill(0);
+                    for (std::size_t i = block; i < size - block; ++i)
+                        output.samples[i] += overlap[ch].samples[i];
+                    std::copy_n(output.samples.get() + block, size - block, overlap[ch].samples.get());
+                    std::fill_n(input[ch].samples.get(), size, 0.0f);
                 }
             }
             start += count;
@@ -72,7 +99,7 @@ float AuxDistortion::Biquad::tick(float input, std::size_t channel) noexcept
     return result;
 }
 
-void AuxDistortion::prepare(double sampleRate)
+void AuxDistortion::prepare(double sampleRate, std::size_t maximumBlockSize)
 {
     const float rate = static_cast<float>(std::isfinite(sampleRate) && sampleRate > 0
                                                ? sampleRate : 48000.0);
@@ -95,8 +122,10 @@ void AuxDistortion::prepare(double sampleRate)
     rampLength_ = std::max<std::size_t>(1, static_cast<std::size_t>(rate * 0.1f));
     // A response resampled for the previous rate must not survive re-prepare.
     response_ = {};
-    convolution_ = std::make_unique<Convolution>();
+    convolution_ = std::make_unique<Convolution>(maximumBlockSize);
     reset();
+    settleInputGainAfterResponse_ = prepared_;
+    prepared_ = true;
 }
 
 void AuxDistortion::setResponse(std::array<std::vector<float>, 2> response)
@@ -109,6 +138,13 @@ void AuxDistortion::setResponse(std::array<std::vector<float>, 2> response)
     if (!convolution_) convolution_ = std::make_unique<Convolution>();
     convolution_->setResponse(response_);
     reset();
+    // Re-preparation settles the old target after the new-rate response has
+    // reset its filters. A fresh instance and ordinary resets still ramp in.
+    if (std::exchange(settleInputGainAfterResponse_, false))
+    {
+        inputGain_ = 5.75f;
+        gainFrames_ = 0;
+    }
 }
 
 void AuxDistortion::reset() noexcept
@@ -133,7 +169,10 @@ void AuxDistortion::process(float* left, float* right, std::size_t frames, float
 {
     constexpr float halfPi = 1.57079632679489661923f;
     drive = std::isfinite(drive) ? std::clamp(drive, 0.0f, 1.0f) : 0.5f;
-    const float threshold = std::pow(10.0f, -3.0f * drive);
+    // Preserve the reference decibel conversion: simplifying to -3 * drive
+    // changes float rounding and the clipped signal for values such as 0.49.
+    const float decibels = (1.0f - drive) * 60.0f - 60.0f;
+    const float threshold = std::pow(10.0f, decibels * 0.05f);
     const std::size_t length = response_[0].size();
     std::array<float*, 2> channels { left, right };
     for (std::size_t frame = 0; frame < frames; ++frame)

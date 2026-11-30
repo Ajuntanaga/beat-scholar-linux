@@ -1,4 +1,6 @@
 #include "core/Model.h"
+#include "core/PadGain.h"
+#include "core/PadPan.h"
 #include "core/ProjectEditor.h"
 #include "core/Randomizer.h"
 #include "core/Sequencer.h"
@@ -1155,6 +1157,31 @@ void testMidiChannelRouting()
 
 int main()
 {
+    check(bsl::normalizedPadPan(0.24f * 2.0f - 1.0f, 0.24f) == 0.24f,
+          "Imported pan retains normalized float precision");
+    check(bsl::normalizedPadPan(0.123456f, 0.24f) == (0.123456f + 1.0f) * 0.5f,
+          "Pan automation overrides stale imported precision without snapping");
+    check(bsl::normalizedPadPan(-0.52f, -1.0f) == (-0.52f + 1.0f) * 0.5f,
+          "Old states without pan hints retain their conversion");
+
+    for (int step = 0; step <= 100000; ++step)
+    {
+        const float gain = bsl::padGainFromNormalized(static_cast<float>(step) / 100000.0f);
+        check(bsl::padGainFromNormalized(bsl::padGainToHostNormalized(gain)) == gain,
+              "Decoded pad gain survives host synchronization exactly");
+    }
+    check(bsl::padGainFromNormalized(bsl::padGainToHostNormalized(0.16962899267673492f))
+              == 0.16962899267673492f, "FX2 decoded gain survives host synchronization");
+    check(bsl::padGainFromNormalized(0.7303534150123596f) == 0.7798299789428711f,
+          "Original9 VAR hat gain retains reference logarithm rounding");
+    check(bsl::padGainFromNormalized(0.0f) == 0.0f, "Pad gain zero stays silent");
+    check(bsl::padGainFromNormalized(1.0f) == bsl::padGainMaximum, "Pad gain upper endpoint");
+    check(bsl::padGainFromNormalized(0.7003321051597595f) == 0.687859833240509f,
+          "Native ride gain rounding survives normalized conversion");
+    const float referenceGain = bsl::padGainFromNormalized(0.7003321051597595f);
+    check(bsl::padGainFromNormalized(bsl::padGainToNormalized(referenceGain)) == referenceGain,
+          "Native gain survives host parameter roundtrip");
+
     check(bsl::filterResonanceQ(-1.0f) == bsl::filterResonanceQ(0.0f) &&
               bsl::filterResonanceQ(2.0f) == bsl::filterResonanceQ(1.0f) &&
               std::abs(bsl::filterResonanceQ(1.0f) - 2.5f) < 3e-7f,
@@ -1170,8 +1197,13 @@ int main()
     check(bsl::normalizedFilterCutoff(9510.0f) == 0.7997065782546997f &&
               bsl::filterCutoffHz(bsl::normalizedFilterCutoff(9510.0f)) == 9509.9990234375f,
           "Intruders snare cutoff restores the captured native coefficient input");
+    check(bsl::filterCutoffHz(0.4053879380226135f) == 999.9998168945312f,
+          "Greasy House FX2 cutoff preserves reference logarithm rounding");
     check(bsl::filterCutoffHz(0.0f) == 10.0f && bsl::filterCutoffHz(1.0f) == 20000.0f,
           "cutoff mapping retains native range endpoints");
+    check(bsl::normalizedPadHighPassCutoff(54.0f) == 0.24986286461353302f &&
+              bsl::normalizedPadHighPassCutoff(99.0f) == 0.3086288571357727f,
+          "RimGroove high-pass import matches captured native float values");
     testMidiChannelRouting();
     testAbsurdHostPositionsRenderNothing();
     testMainInitFactorySamples();

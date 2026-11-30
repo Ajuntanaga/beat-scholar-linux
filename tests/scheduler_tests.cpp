@@ -473,6 +473,47 @@ void testCapturedSimultaneousOrder()
         }
 }
 
+void testImportedTimingReachesPlayback()
+{
+    auto state = bsl::ProjectState::makeDefault();
+    auto& pattern = state.patterns[0];
+    pattern.bars = { bsl::BarState::make(1, 4) };
+    pattern.lanes.assign(2, bsl::LaneState::make(1));
+    for (std::size_t lane = 0; lane < 2; ++lane)
+    {
+        auto& beat = pattern.lanes[lane].beats[0];
+        beat = bsl::BeatState::withSubdivision(2, static_cast<std::uint8_t>(lane), .8f);
+        beat.slices[0].enabled = false;
+    }
+    const double captured = std::nextafter(0.5, 0.0);
+    pattern.lanes[1].beats[0].slices[1].importedStartFraction = captured;
+    const auto plan = bsl::SequencerPlayback::preparePattern(pattern);
+    check(plan.size() == 2 && plan[0].laneIndex == 1 && plan[0].start == captured,
+          "prepared playback preserves imported timing and orders the earlier lane first");
+    bsl::SequencerPlayback playback;
+    bsl::TransportFrame frame { 48000.0, 120.0, 0, 24000, true };
+    frame.quarterNotePosition = 0.0;
+    frame.patternPhaseQuarterNotes = 0.0;
+    std::array<bsl::PlaybackEvent, 16> events;
+    bsl::PlaybackCursor cursor;
+    const auto count = playback.renderBatch(state, frame, 0, plan, events, cursor);
+    std::string order;
+    for (std::size_t i = 0; i < count; ++i)
+        if (events[i].event.velocity != 0)
+            order += static_cast<char>('0' + events[i].laneIndex);
+    check(order == "10", "rendered note-on order retains the imported sub-sample timing");
+    pattern.lanes[1].beats[0].slices[1].importedStartFraction.reset();
+    const auto nominal = bsl::SequencerPlayback::preparePattern(pattern);
+    playback.reset();
+    cursor = {};
+    order.clear();
+    const auto nominalCount = playback.renderBatch(state, frame, 0, nominal, events, cursor);
+    for (std::size_t i = 0; i < nominalCount; ++i)
+        if (events[i].event.velocity != 0)
+            order += static_cast<char>('0' + events[i].laneIndex);
+    check(order == "01", "nominal timing control distinguishes loss of the imported hint");
+}
+
 void testPlaybackRejectsAbsurdHostPositions()
 {
     auto state = bsl::ProjectState::makeDefault();
@@ -604,6 +645,226 @@ void testCapturedCallbackReleaseLifecycle()
         }
 }
 
+void testOrphanReleasePrecedesNewCallbackHits()
+{
+    for (std::size_t capacity : { 1U, 16U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        bsl::SequencerPlayback playback;
+        std::array<bsl::PlaybackEvent, 16> storage;
+        const auto collect = [&](double phase, const bsl::PatternPlaybackPlan& plan) {
+            bsl::TransportFrame frame { 48000.0, 100.0, 0, 64, true };
+            frame.quarterNotePosition = phase;
+            frame.patternPhaseQuarterNotes = phase;
+            bsl::PlaybackCursor cursor;
+            std::vector<bsl::PlaybackEvent> result;
+            while (!cursor.exhausted)
+            {
+                auto n = playback.renderBatch(state, frame, 0, plan,
+                    std::span(storage).first(capacity), cursor);
+                result.insert(result.end(), storage.begin(), storage.begin() + n);
+            }
+            return result;
+        };
+        const auto first = collect(0.0, {{0.0, 0.9, 0, 4, 14}});
+        check(first.size() == 1, "old pattern starts a held note");
+        const auto switched = collect(0.1, {{0.1, 0.9, 0, 0, 102}, {0.1, 0.9, 1, 8, 102}});
+        check(switched.size() == 3 && switched[0].event.velocity == 0
+                  && switched[0].event.note == state.kit.pads[4].midiNote
+                  && switched[1].event.velocity == 102 && switched[2].event.velocity == 102,
+              "orphan release precedes new callback hits, matching live-switch capture");
+    }
+}
+
+void testPatternChangeFlushesHeldNotesBeforeNewHits()
+{
+    for (std::size_t capacity : { 1U, 16U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        state.patterns[0].runtimeId = 1;
+        bsl::SequencerPlayback playback;
+        std::array<bsl::PlaybackEvent, 16> storage;
+        const auto collect = [&](double phase, const bsl::PatternPlaybackPlan& plan) {
+            bsl::TransportFrame frame { 48000.0, 100.0, 0, 64, true };
+            frame.quarterNotePosition = phase;
+            frame.patternPhaseQuarterNotes = phase;
+            bsl::PlaybackCursor cursor;
+            std::vector<bsl::PlaybackEvent> result;
+            while (!cursor.exhausted)
+            {
+                const auto n = playback.renderBatch(state, frame, 0, plan,
+                    std::span(storage).first(capacity), cursor);
+                result.insert(result.end(), storage.begin(), storage.begin() + n);
+            }
+            return result;
+        };
+        check(collect(0.1, {{0.0, 0.9, 0, 0, 127}, {0.0, 0.9, 1, 1, 28},
+                       {0.0, 0.9, 2, 12, 1}}).size() == 3, "switch fixture holds three notes");
+        // A new runtime identity at the same index also represents a new pattern;
+        // its start rewinds the preceding run's phase.
+        state.patterns[0].runtimeId = 2;
+        const auto switched = collect(0.0, {{0.0, 0.9, 0, 0, 127}, {0.0, 0.9, 2, 12, 127}});
+        bool matches = switched.size() == 5;
+        const std::array<std::uint8_t, 5> pads { 0, 1, 12, 0, 12 };
+        for (std::size_t i = 0; matches && i < pads.size(); ++i)
+            matches = switched[i].event.sampleOffset == 0
+                && switched[i].event.note == state.kit.pads[pads[i]].midiNote
+                && switched[i].event.velocity == (i < 3 ? 0 : 127);
+        check(matches, "pattern change releases all outgoing notes in lane order before incoming hits");
+    }
+}
+
+void testPatternChangeAfterLoopRetainsLaneOwnership()
+{
+    // Fresh Cakes captures: a 4-quarter Fill loops in the preceding callback;
+    // an 8-quarter copy with identical notes does not. Moving the loop one
+    // callback earlier also restores the ordinary release-first order.
+    for (std::size_t capacity : { 1U, 16U })
+    for (const int quarters : { 4, 8 })
+    for (const bool interveningCallback : { false, true })
+    for (const std::size_t heldLane : { 1U, 2U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        auto& pattern = state.patterns[0];
+        pattern.runtimeId = 1;
+        pattern.bars = { bsl::BarState::make(quarters, 4) };
+        pattern.lanes.assign(3, bsl::LaneState::make(quarters));
+        bsl::SequencerPlayback playback;
+        std::array<bsl::PlaybackEvent, 16> storage;
+        const auto collect = [&](double phase, const bsl::PatternPlaybackPlan& plan) {
+            bsl::TransportFrame frame { 44100.0, 100.0, 0, 512, true };
+            frame.quarterNotePosition = phase;
+            frame.patternPhaseQuarterNotes = phase;
+            bsl::PlaybackCursor cursor;
+            std::vector<bsl::PlaybackEvent> result;
+            while (!cursor.exhausted)
+            {
+                const auto n = playback.renderBatch(state, frame, 0, plan,
+                    std::span(storage).first(capacity), cursor);
+                result.insert(result.end(), storage.begin(), storage.begin() + n);
+            }
+            return result;
+        };
+        constexpr double samplesPerQuarter = 26460.0;
+        const double first = 4.0 - 368.0 / samplesPerQuarter;
+        const double start = quarters == 4 ? 0.0 : 4.0;
+        const bsl::PatternPlaybackPlan outgoing { { start, start + 0.49, heldLane, 0, 96 } };
+        check(collect(first, outgoing).size() == 1, "switch fixture holds kick across the callback edge");
+        if (interveningCallback)
+            check(collect(first + 512.0 / samplesPerQuarter, outgoing).empty(),
+                  "held kick persists through the following callback");
+        pattern.runtimeId = 2;
+        pattern.bars = { bsl::BarState::make(4, 4) };
+        pattern.lanes.assign(3, bsl::LaneState::make(4));
+        const auto switched = collect(0.0, { { 0.0, 0.49, 0, 14, 96 },
+            { 0.0, 0.49, 1, 6, 96 }, { 0.0, 0.49, 2, 0, 96 } });
+        const bool retainsOwnership = quarters == 4 && !interveningCallback;
+        const std::array<std::uint8_t, 4> pads = retainsOwnership
+            ? std::array<std::uint8_t, 4> { 14, 6, 0, 0 }
+            : std::array<std::uint8_t, 4> { 0, 14, 6, 0 };
+        const std::size_t releaseIndex = retainsOwnership ? (heldLane == 2 ? 2 : 3) : 0;
+        bool matches = switched.size() == pads.size();
+        for (std::size_t i = 0; matches && i < pads.size(); ++i)
+            matches = switched[i].event.sampleOffset == 0
+                && switched[i].event.note == state.kit.pads[pads[i]].midiNote
+                && switched[i].event.velocity == (i == releaseIndex ? 0 : 96);
+        check(matches, "captured post-loop switch preserves retrigger and unmatched-release order");
+    }
+}
+
+void testPatternChangeUsesCapturedLoopRunStart()
+{
+    // Original 44.1 kHz / 100 BPM / 512-frame captures: Fresh Cakes retains
+    // ownership after its first loop, but releases first after its second.
+    // This DJ Sucks releases first after both loops. The prior run starts at
+    // exactly zero only in the first case; preserve the host's PPQ arithmetic.
+    struct Capture { std::int64_t origin, block; bool retains; };
+    const std::array captures {
+        Capture { 105472, 210944, true }, Capture { 105472, 316928, false },
+        Capture { 422912, 528384, false }, Capture { 422912, 634368, false }
+    };
+    for (const auto& capture : captures)
+    for (const std::size_t capacity : { 1U, 16U })
+    for (const std::size_t heldLane : { 1U, 2U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        auto& pattern = state.patterns[0];
+        pattern.runtimeId = 1;
+        pattern.bars = { bsl::BarState::make(4, 4) };
+        pattern.lanes.assign(3, bsl::LaneState::make(4));
+        bsl::SequencerPlayback playback;
+        std::array<bsl::PlaybackEvent, 16> storage;
+        const auto collect = [&](std::int64_t block, std::int64_t origin,
+                                 const bsl::PatternPlaybackPlan& plan) {
+            bsl::TransportFrame frame { 44100.0, 100.0, block, 512, true };
+            frame.quarterNotePosition = static_cast<double>(block) / 44100.0 * 100.0 / 60.0;
+            frame.patternOriginQuarterNotes = static_cast<double>(origin) / 44100.0 * 100.0 / 60.0;
+            bsl::PlaybackCursor cursor;
+            std::vector<bsl::PlaybackEvent> result;
+            while (!cursor.exhausted)
+            {
+                const auto n = playback.renderBatch(state, frame, 0, plan,
+                    std::span(storage).first(capacity), cursor);
+                result.insert(result.end(), storage.begin(), storage.begin() + n);
+            }
+            return result;
+        };
+        check(collect(capture.block, capture.origin, {{0.0, 0.49, heldLane, 0, 96}}).size() == 1,
+              "captured loop starts a note held across the switch");
+        pattern.runtimeId = 2;
+        const auto switched = collect(capture.block + 512, capture.block + 512,
+            {{0.0, 0.49, 0, 14, 96}, {0.0, 0.49, 1, 6, 96}, {0.0, 0.49, 2, 0, 96}});
+        const std::array<std::uint8_t, 4> pads = capture.retains
+            ? std::array<std::uint8_t, 4> {14, 6, 0, 0}
+            : std::array<std::uint8_t, 4> {0, 14, 6, 0};
+        const std::size_t releaseIndex = capture.retains ? (heldLane == 2 ? 2 : 3) : 0;
+        bool matches = switched.size() == pads.size();
+        for (std::size_t i = 0; matches && i < pads.size(); ++i)
+            matches = switched[i].event.sampleOffset == 0
+                && switched[i].event.note == state.kit.pads[pads[i]].midiNote
+                && switched[i].event.velocity == (i == releaseIndex ? 0 : 96);
+        check(matches, "captured loop-run start determines pattern-switch release order");
+    }
+}
+
+void testExpiredNoteReleasedBeforeLoopRetrigger()
+{
+    for (std::size_t capacity : { 1U, 16U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        const double duration = state.patterns[0].durationInQuarterNotes();
+        bsl::PatternPlaybackPlan plan {
+            { 0.0, 0.49, 0, 4, 55 },
+            { duration - 0.5, duration - 0.01, 0, 4, 55 }
+        };
+        bsl::SequencerPlayback playback;
+        std::array<bsl::PlaybackEvent, 16> storage;
+        const auto collect = [&](double phase, int blockSize) {
+            bsl::TransportFrame frame { 44100.0, 100.0, 0, blockSize, true };
+            frame.quarterNotePosition = phase;
+            frame.patternPhaseQuarterNotes = phase;
+            bsl::PlaybackCursor cursor;
+            std::vector<bsl::PlaybackEvent> result;
+            while (!cursor.exhausted)
+            {
+                auto n = playback.renderBatch(state, frame, 0, plan,
+                    std::span(storage).first(capacity), cursor);
+                result.insert(result.end(), storage.begin(), storage.begin() + n);
+            }
+            return result;
+        };
+        check(collect(duration - 0.5, 64).size() == 1, "loop tail note starts");
+        // The previous gate ended between callbacks; the next cycle begins
+        // later in this callback. Original DaasSeven captures release at zero.
+        const auto events = collect(duration - 0.009, 512);
+        check(events.size() == 2 && events[0].event.velocity == 0
+                  && events[0].event.sampleOffset == 0
+                  && events[1].event.velocity == 55
+                  && events[1].event.sampleOffset > 0,
+              "expired loop note releases at callback start before next-cycle hit");
+    }
+}
+
 void testCapturedOverlappingLanes()
 {
     for (int shortLane : { 0, 1 })
@@ -642,6 +903,41 @@ void testCapturedOverlappingLanes()
             }
             const std::vector<std::pair<int, bool>> expected {{0,false},{0,false},{7056,true},{28224,true}};
             check(observed == expected, "native overlapping lanes release independently at either batch capacity");
+        }
+}
+
+void testCapturedQuantizedArrivalInBoundaryCallback()
+{
+    // Djenterator at 44.1 kHz / 100 BPM: QN 36 is sample 952560,
+    // inside the callback beginning at 952320. Unlike an earlier queued
+    // request, an input received here switches at its own MIDI offset.
+    for (const auto offset : {80, 239, 240, 241})
+        for (const bool replacePending : {false, true})
+        {
+            bsl::PatternScheduler scheduler(0);
+            std::array<bsl::PatternRenderSegment, 3> segments {};
+            auto frame = [](std::int64_t sample) {
+                return bsl::SchedulerTransport {
+                    44100.0, 100.0, sample, 512, true,
+                    static_cast<double>(sample) / 26460.0 };
+            };
+            const std::array queued {
+                bsl::PatternTrigger {1, 1, bsl::PatternQuantization::whole}};
+            scheduler.planBlock(frame(951808),
+                replacePending ? std::span<const bsl::PatternTrigger>(queued)
+                               : std::span<const bsl::PatternTrigger>(), segments);
+            const std::array arrival {
+                bsl::PatternTrigger {offset, 2, bsl::PatternQuantization::whole}};
+            const auto count = scheduler.planBlock(frame(952320), arrival, segments);
+            check(count == 2, "boundary-callback arrival splits the playing pattern");
+            check(count == 2 && segments[0].patternId == 0
+                      && segments[0].sampleOffset == 0 && segments[0].sampleCount == offset,
+                  "old pattern plays until the incoming quantized MIDI event");
+            check(count == 2 && segments[1].patternId == 2
+                      && segments[1].sampleOffset == offset
+                      && segments[1].sampleCount == 512 - offset
+                      && segments[1].phaseQuarterNotes == 0.0,
+                  "new boundary request wins at its received offset and starts at zero");
         }
 }
 
@@ -767,14 +1063,17 @@ void testAtomicResetRequestIsConsumedExactlyOnce()
 
 void testChannelChangeRetainsHeldNoteReleases()
 {
+    // Larger lane counts extend candidate lifecycle coverage; original captures
+    // currently establish routing for two lanes only.
+    for (const std::size_t laneCount : { 2u, 3u, 4u, 16u })
     for (const int channel : { 0, 1, 7, 16 })
     for (const bool stop : { false, true })
     {
         auto state = bsl::ProjectState::makeDefault();
         state.global.midiChannel = channel;
         auto& pattern = state.patterns[0];
-        pattern.lanes.assign(2, bsl::LaneState::make(4));
-        for (std::size_t lane = 0; lane < 2; ++lane)
+        pattern.lanes.assign(laneCount, bsl::LaneState::make(4));
+        for (std::size_t lane = 0; lane < laneCount; ++lane)
             pattern.lanes[lane].beats[0] = bsl::BeatState::withSubdivision(1, static_cast<std::uint8_t>(lane), 0.5f);
         const auto plan = bsl::SequencerPlayback::preparePattern(pattern);
         bsl::SequencerPlayback playback;
@@ -782,7 +1081,7 @@ void testChannelChangeRetainsHeldNoteReleases()
             std::vector<bsl::PlaybackEvent> result;
             std::array<bsl::PlaybackEvent, 1> storage;
             bsl::PlaybackCursor cursor;
-            while (!cursor.exhausted && result.size() < 8)
+            while (!cursor.exhausted && result.size() < laneCount * 2 + 1)
             {
                 const auto count = playback.renderBatch(state, frame, 0, plan, storage, cursor);
                 for (std::size_t i = 0; i < count; ++i) result.push_back(storage[i]);
@@ -793,7 +1092,7 @@ void testChannelChangeRetainsHeldNoteReleases()
         const auto ons = render({ 48000.0, 100.0, 0, 64, true });
         state.global.midiChannel = channel == 7 ? 16 : 7;
         const auto offs = render({ 48000.0, 100.0, stop ? 64 : 28224, 64, !stop });
-        check(ons.size() == 2 && offs.size() == 2, "channel change retains both lane releases at gate or stop");
+        check(ons.size() == laneCount && offs.size() == laneCount, "channel change retains all lane releases at gate or stop");
         for (std::size_t i = 0; i < std::min(ons.size(), offs.size()); ++i)
         {
             const int expected = channel == 0 ? static_cast<int>(ons[i].laneIndex + 1) : channel;
@@ -893,10 +1192,40 @@ void testVisualSliceTimingIsSeparateAndBounded()
     }
 }
 
+void testSwitchedOriginPreservesCapturedSampleBoundaries()
+{
+    auto state = bsl::ProjectState::makeDefault();
+    auto& pattern = state.patterns[0];
+    pattern.bars = { bsl::BarState::make(8, 4) };
+    pattern.lanes.assign(1, bsl::LaneState::make(8));
+    const double origin = 211456.0 / 44100.0 * 100.0 / 60.0;
+    const std::array<double, 3> positions { 1.0 / 12.0, 0.25, 2.0 / 3.0 };
+    const std::array<int, 3> expected { 1060381, 1064791, 1075815 };
+    for (std::size_t i = 0; i < positions.size(); ++i)
+    {
+        const int block = expected[i] / 512 * 512;
+        bsl::TransportFrame frame { 44100.0, 100.0, block, 512, true };
+        frame.quarterNotePosition = static_cast<double>(block) / 44100.0 * 100.0 / 60.0;
+        frame.patternPhaseQuarterNotes = frame.quarterNotePosition - origin;
+        frame.patternOriginQuarterNotes = origin;
+        const std::array<bsl::PlaybackStep, 1> plan {{ { positions[i], positions[i] + 0.01, 0, 4, 96, 0, i } }};
+        bsl::SequencerPlayback playback;
+        bsl::PlaybackCursor cursor;
+        std::array<bsl::PlaybackEvent, 8> events;
+        const auto count = playback.renderBatch(state, frame, 0, plan, events, cursor);
+        bool matched = false;
+        for (std::size_t j = 0; j < count; ++j)
+            if (events[j].event.velocity != 0)
+                matched = block + events[j].event.sampleOffset == expected[i];
+        check(matched, "switched origin retains original hi-hat sample boundaries");
+    }
+}
+
 } // namespace
 
 int main()
 {
+    testSwitchedOriginPreservesCapturedSampleBoundaries();
     testVisualSliceTimingIsSeparateAndBounded();
     testChannelChangeRetainsHeldNoteReleases();
     testUnquantizedTriggerUsesEventOffset();
@@ -916,14 +1245,21 @@ int main()
     testHostStartAndSeekPhaseLockThePattern();
     testHostPhaseDoesNotAccumulateCallbackDrift();
     testCapturedWholePatternCallbackTiming();
+    testCapturedQuantizedArrivalInBoundaryCallback();
     testCapturedQuarterPatternCallbackTiming();
     testCapturedRemainingPatternCallbackTiming();
     testAtomicResetRequestIsConsumedExactlyOnce();
     testCapturedSimultaneousOrder();
+    testImportedTimingReachesPlayback();
     testPlaybackRejectsAbsurdHostPositions();
     testCapturedDenseTiming();
     testCapturedCallbackReleaseLifecycle();
     testCapturedOverlappingLanes();
+    testExpiredNoteReleasedBeforeLoopRetrigger();
+    testOrphanReleasePrecedesNewCallbackHits();
+    testPatternChangeFlushesHeldNotesBeforeNewHits();
+    testPatternChangeAfterLoopRetainsLaneOwnership();
+    testPatternChangeUsesCapturedLoopRunStart();
     if (failures != 0)
         return EXIT_FAILURE;
     std::cout << "All scheduler tests passed\n";

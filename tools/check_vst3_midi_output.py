@@ -275,6 +275,26 @@ def main() -> int:
                     for sample, kind, pitch, lane in captured]
         run_case(f'midi-channel-{channel}', routed, 57025, [], expected, 64, tempo=100)
 
+    # Original captures, 2026-11-27: three, four and sixteen simultaneous
+    # lanes, including repeated notes on a fixed channel. Preserve duplicates
+    # and raw ordering, not only the set of routed notes.
+    for lane_count in (3, 4, 16):
+        for channel in (0, 7):
+            routed = copy.deepcopy(state)
+            routed['global']['midiChannel'] = channel
+            routed['pads'][0]['midiNote'] = 36
+            pattern = routed['patterns'][0]
+            pattern['bars'] = [{'numerator': 4, 'denominator': 4}]
+            lane = copy.deepcopy(pattern['lanes'][0])
+            lane['beats'] = [[dict(padIndex=0, velocity=0.5, enabled=i == 0,
+                                   velocityAssigned=True)] for i in range(4)]
+            pattern['lanes'] = [copy.deepcopy(lane) for _ in range(lane_count)]
+            expected = [note(sample, kind, 36, 64, i + 1 if channel == 0 else channel)
+                        for sample, kind in ((0, 'note_on'), (28224, 'note_off'))
+                        for i in range(lane_count)]
+            run_case(f'midi-channel-{channel}-lanes-{lane_count}', routed, 28801,
+                     [], expected, 64, tempo=100, ordered_expected=expected)
+
     # Controlled original capture: triggering the second 7/8 pattern at frame
     # zero and loading that pattern first produced identical eight-second PCM.
     # Use synthetic notes here to isolate selection/phase from sample identity.

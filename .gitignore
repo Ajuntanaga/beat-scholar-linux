@@ -20,6 +20,14 @@
 !/tests/fixtures/README.md
 !/tests/fixtures/native_pattern_triggers.json
 !/tests/fixtures/synthetic-tone.mp3
+!/assets/
+/assets/*
+!/assets/fonts/
+/assets/fonts/*
+!/assets/fonts/Montserrat-SemiBold.ttf
+!/assets/fonts/Montserrat-Regular.ttf
+!/assets/fonts/OFL.txt
+!/assets/fonts/provenance.json
 !/docs/
 /docs/*
 !/docs/BUILD.md
@@ -39,6 +47,10 @@
 !/tools/run_standalone_settings_test.py
 !/tools/modal_audit.py
 !/tools/modal_mp3_fixture.py
+!/tools/check_vst3_routing.py
+!/tools/patches/
+/tools/patches/*
+!/tools/patches/*.patch
 
 # Only the authored manual CI workflow is exported.
 !/.github/
@@ -50,3 +62,4 @@
 !/third_party/
 /third_party/*
 !/third_party/chowdsp_fft/
+!/third_party/licenses/

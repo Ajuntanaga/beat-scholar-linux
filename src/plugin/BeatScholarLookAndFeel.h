@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "core/Model.h"
 
 namespace bsl::ui {
 
@@ -67,11 +68,16 @@ class BeatScholarLookAndFeel final : public juce::LookAndFeel_V4
 public:
     explicit BeatScholarLookAndFeel(bool factorySampleMenu = false);
     void setDarkMode(bool);
+    [[nodiscard]] const juce::Drawable* privateDrumArtwork(std::size_t pad) const noexcept
+    {
+        return pad < privateDrumArtwork_.size() ? privateDrumArtwork_[pad].get() : nullptr;
+    }
     [[nodiscard]] const Palette& palette() const noexcept { return palette_; }
 
     juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
     juce::Font getLabelFont(juce::Label&) override;
     juce::Font getPopupMenuFont() override;
+    juce::Font getBarMeterFont();
 
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool isMouseOverButton, bool isButtonDown) override;
@@ -102,6 +108,8 @@ public:
 private:
     Palette palette_;
     const bool factorySampleMenu_;
+    std::unique_ptr<juce::Drawable> privateAboutArtwork_;
+    std::array<std::unique_ptr<juce::Drawable>, bsl::padCount> privateDrumArtwork_;
     bool darkMode_ = false;
     static void drawTriangle(juce::Graphics&, juce::Rectangle<float>, bool pointsRight,
                              juce::Colour);

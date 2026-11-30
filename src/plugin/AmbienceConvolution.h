@@ -10,6 +10,8 @@ namespace bsl {
 class AmbienceConvolution final : public AmbienceProcessor
 {
 public:
+    AmbienceConvolution();
+    ~AmbienceConvolution() override;
     bool prepareFromFactory(const juce::File& directory, double sampleRate,
                             std::size_t maximumBlockSize);
     void prepare(juce::AudioBuffer<float> room, juce::AudioBuffer<float> plate,
@@ -23,9 +25,9 @@ public:
     static juce::AudioBuffer<float> prepareResponse(const juce::AudioBuffer<float>& source,
                                                     double sourceRate, double sampleRate);
 private:
-    juce::dsp::ConvolutionMessageQueue queue_;
-    juce::dsp::Convolution room_ { juce::dsp::Convolution::NonUniform { 256 }, queue_ };
-    juce::dsp::Convolution plate_ { juce::dsp::Convolution::NonUniform { 256 }, queue_ };
+    class UniformConvolution;
+    std::unique_ptr<UniformConvolution> room_;
+    std::unique_ptr<UniformConvolution> plate_;
     bool roomAvailable_ = false;
     bool plateAvailable_ = false;
 };

@@ -70,6 +70,8 @@ struct SliceState
     bool enabled = false;
     // Empty cells use the current default; previously placed/edited notes retain theirs.
     bool velocityAssigned = false;
+    // Retain legacy timing roundoff: it determines simultaneous voice order.
+    std::optional<double> importedStartFraction;
 
     auto operator<=>(const SliceState&) const = default;
 };
@@ -83,6 +85,7 @@ struct BeatState
     static BeatState withSubdivision(std::size_t subdivision,
                                      std::uint8_t padIndex,
                                      float velocity);
+    [[nodiscard]] double startFraction(std::size_t index) const noexcept;
     void setSubdivision(std::size_t subdivision);
     void rotate(int amount);
     void mirror();
@@ -184,6 +187,8 @@ struct PadState
     float layerMix = 0.0f;
     float gain = 1.0f;
     float pan = 0.0f;
+    // Preserve imported normalized precision while the bipolar value is unchanged.
+    float importedPanNormalized = -1.0f;
     float attackSeconds = 0.0f;
     float decaySeconds = 1.0f;
     float sustainLevel = 1.0f;

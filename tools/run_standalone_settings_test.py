@@ -167,13 +167,20 @@ with tempfile.TemporaryDirectory(prefix='bsl-standalone-') as scratch:
             # Manual p5: F2 restores window size after a user resize.
             # X11 measures the JUCE frame too; use the painted default size,
             # not the earlier mapping size before the window has rendered.
+            # JUCE's standalone frame adds four pixels on each side.
+            if width != 968 or height != 574:
+                raise RuntimeError(f'Expected 960x540 editor plus JUCE frame, got: {geometry}')
             default_window_size = (width, height)
+            # Original 1.6.2 permits a 480x270 client; include JUCE's frame.
+            xdo('windowsize', '--sync', main, '488', '304')
+            time.sleep(0.5)
+            capture_rendered_window(main, 'standalone-minimum.png', (488, 304))
             wrapper_height = round(height - 720 * width / 1280)
-            xdo('windowsize', '--sync', main, '960', str(540 + wrapper_height))
+            xdo('windowsize', '--sync', main, '1280', str(720 + wrapper_height))
             time.sleep(0.2)
             resized = dict(line.split('=', 1) for line in xdo('getwindowgeometry', '--shell', main).stdout.splitlines() if '=' in line)
             record_geometry('resized', resized)
-            if int(resized['WIDTH']) != 960:
+            if int(resized['WIDTH']) != 1280:
                 raise RuntimeError(f'Window resize precondition failed: {resized}')
             xdo('mousemove', '--window', main, '778', str(wrapper_height + 22), 'click', '1')
             xdo('key', 'F2')
@@ -190,6 +197,8 @@ with tempfile.TemporaryDirectory(prefix='bsl-standalone-') as scratch:
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f'F2 did not restore default client size: {geometry}')
                 time.sleep(0.05)
+            # X11 geometry can settle before the shrunken editor repaints.
+            time.sleep(0.5)
             capture_rendered_window(main, 'standalone-f2-restored.png', default_window_size)
             scale = width / 1280
             left, top = int(geometry['X']), int(geometry['Y'])

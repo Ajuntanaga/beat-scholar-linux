@@ -6,7 +6,8 @@
 namespace bsl::content {
 // Source SHA256 e5618ec7cf1da65a21d17fbe1054792db6a2d8c99f6c1e0e08aeaa0df59ef533.
 // Indexed by PE originalFilenames; resolved independently through every branch
-// of getNamedResource. Reproduce with tools/inspect_factory_resources.py.
+// of getNamedResource by manual disassembly; the helper script used is not kept in
+// this repository, so audit them with the original DLL and the extractor.
 // These are offsets, not audio data. Never apply them to another DLL build.
 inline constexpr std::array<std::size_t, 277> verifiedFactoryOffsets {
     30407568, 51234864, 43394256, 41220144, 50503536, 53170128, 35200608, 57629440,

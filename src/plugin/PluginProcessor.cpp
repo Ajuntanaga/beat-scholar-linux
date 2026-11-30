@@ -1,4 +1,6 @@
 #include "plugin/PluginProcessor.h"
+#include "audio/DriveTaper.h"
+#include "core/PadGain.h"
 #include "plugin/DataPaths.h"
 #include "plugin/PluginEditor.h"
 #include "plugin/StateCodec.h"
@@ -183,7 +185,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout BeatScholarLinuxProcessor::m
         layout.add(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { padControlId(pad, false), 1 },
             "Pad " + juce::String(static_cast<int>(pad + 1)) + " Volume",
-            juce::NormalisableRange<float> { 0.0f, 1.9952623844146729f, 0.0f, 0.3344777524471283f }, 1.0f));
+            juce::NormalisableRange<float> { 0.0f, bsl::padGainMaximum,
+                [](float, float, float value) { return bsl::padGainFromNormalized(value); },
+                [](float, float, float value) { return bsl::padGainToHostNormalized(value); } }, 1.0f));
         layout.add(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { padControlId(pad, true), 1 },
             "Pad " + juce::String(static_cast<int>(pad + 1)) + " Pan",
@@ -196,7 +200,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout BeatScholarLinuxProcessor::m
                 juce::ParameterID { padControlId(pad, control), 1 },
                 "Pad " + juce::String(static_cast<int>(pad + 1)) + (control == 2 ? " Pitch Tune" : " Pitch Fine"),
                 control == 2 ? juce::NormalisableRange<float> { -12.0f, 12.0f, 1.0f }
-                             : juce::NormalisableRange<float> { -100.0f, 100.0f }, 0.0f));
+                             : juce::NormalisableRange<float> { -100.0f, 100.0f, 0.01f }, 0.0f));
     // Keep all previous parameter indices stable when adding filter automation.
     constexpr std::array filterLabels { " HPF", " Filter Cutoff", " Filter Reso" };
     for (std::size_t pad = 0; pad < bsl::padCount; ++pad)
@@ -227,14 +231,33 @@ juce::AudioProcessorValueTreeState::ParameterLayout BeatScholarLinuxProcessor::m
                 "Pad " + juce::String(static_cast<int>(pad + 1))
                     + (control == 7 ? " Compressor" : " BitCrush"),
                 juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.0f));
-    juce::NormalisableRange<float> driveGainRange(1.0f, juce::Decibels::decibelsToGain(24.0f));
-    driveGainRange.setSkewForCentre(juce::Decibels::decibelsToGain(12.0f));
     const juce::NormalisableRange<float> driveDbRange(0.0f, 24.0f,
-        [driveGainRange](float, float, float position) {
-            return juce::Decibels::gainToDecibels(driveGainRange.convertFrom0to1(position));
+        [](float, float, float position) {
+            auto decibels = juce::Decibels::gainToDecibels(bsl::padDriveGainFromNormalized(position));
+            // The logarithm can round to a neighbouring dB float whose forward
+            // mapping loses a normalized ULP. Choose the closest representable
+            // inverse before APVTS performs its additional conversion round trip.
+            auto mapped = bsl::padDriveGainToNormalized(bsl::padDriveGainFromDb(decibels));
+            auto error = std::abs(mapped - position);
+            const auto direction = mapped < position ? 24.0f : 0.0f;
+            auto probe = decibels;
+            for (int step = 0; step < 8 && error != 0.0f; ++step)
+            {
+                probe = std::nextafter(probe, direction);
+                const auto next = bsl::padDriveGainToNormalized(bsl::padDriveGainFromDb(probe));
+                const auto nextError = std::abs(next - position);
+                if (nextError < error)
+                {
+                    decibels = probe;
+                    error = nextError;
+                }
+                if ((mapped < position && next >= position) || (mapped > position && next <= position))
+                    break;
+            }
+            return decibels;
         },
-        [driveGainRange](float, float, float decibels) {
-            return driveGainRange.convertTo0to1(juce::Decibels::decibelsToGain(decibels));
+        [](float, float, float decibels) {
+            return bsl::padDriveGainToNormalized(bsl::padDriveGainFromDb(decibels));
         });
     for (std::size_t pad = 0; pad < bsl::padCount; ++pad)
         layout.add(std::make_unique<juce::AudioParameterFloat>(
@@ -287,7 +310,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout BeatScholarLinuxProcessor::m
     for (const auto* id : { "masterCrush", "masterCompression" })
         layout.add(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { id, 1 }, juce::String(id) == "masterCrush" ? "Master Crush" : "Master Compression",
-            juce::NormalisableRange<float>(0.0f, 1.0f), 0.0f));
+            juce::NormalisableRange<float>(0.0f, 1.0f,
+                juce::String(id) == "masterCompression" ? 0.01f : 0.0f), 0.0f));
     for (int control = 0; control < 2; ++control)
         layout.add(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { control == 0 ? "masterCutoff" : "masterResonance", 1 },
@@ -576,6 +600,9 @@ bool BeatScholarLinuxProcessor::restoreProjectHistory(bool redo)
 
 void BeatScholarLinuxProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock)
 {
+    // Preparation fulfils resets already requested by releaseResources.
+    // A new request arriving during preparation must still reach processBlock.
+    (void) resetRequest_.consume();
     const auto maximumBlockSize = static_cast<std::size_t>(std::max(1, maximumExpectedSamplesPerBlock));
     ambience_.prepareFromFactory(bsl::dataRoot().getChildFile("Factory/ImpulseResponses"),
                                   sampleRate, maximumBlockSize);
@@ -603,6 +630,8 @@ void BeatScholarLinuxProcessor::prepareToPlay(double sampleRate, int maximumExpe
     samplerWasEnabled_ = true;
     fallbackSamplePosition_.store(0);
     fallbackQuarterNotePosition_ = 0.0;
+    fallbackTempoOrigin_ = fallbackTempo_ = fallbackClockRate_ = 0.0;
+    fallbackTempoFrames_ = 0;
     patternScheduler_.reset(audioPattern_.load(std::memory_order_acquire));
     loadBuiltInPreviewKit();
     loadFactorySamples();
@@ -667,6 +696,8 @@ void BeatScholarLinuxProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
         audioEngine_.reset();
         fallbackSamplePosition_.store(0, std::memory_order_release);
         fallbackQuarterNotePosition_ = 0.0;
+        fallbackTempoOrigin_ = fallbackTempo_ = fallbackClockRate_ = 0.0;
+        fallbackTempoFrames_ = 0;
         patternScheduler_.reset(audioPattern_.load(std::memory_order_acquire));
     }
 
@@ -1057,6 +1088,7 @@ void BeatScholarLinuxProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
         segmentFrame.absoluteSampleStart += segment.sampleOffset;
         segmentFrame.blockSize = segment.sampleCount;
         segmentFrame.patternPhaseQuarterNotes = segment.phaseQuarterNotes;
+        segmentFrame.patternOriginQuarterNotes = segment.originQuarterNotes;
         if (std::isfinite(segmentFrame.quarterNotePosition))
         {
             const double samplesPerQuarter = segmentFrame.sampleRate * 60.0 / segmentFrame.bpm;
@@ -1105,8 +1137,20 @@ void BeatScholarLinuxProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
         fallbackSamplePosition_.store(frame.absoluteSampleStart + samplesInBlock);
         if (std::isfinite(frame.bpm) && frame.bpm > 0.0
             && std::isfinite(frame.sampleRate) && frame.sampleRate > 0.0)
-            fallbackQuarterNotePosition_ += static_cast<double>(samplesInBlock)
-                * frame.bpm / (frame.sampleRate * 60.0);
+        {
+            // Anchor each constant-tempo span to integer samples instead of
+            // accumulating rounding error once per callback.
+            if (fallbackTempo_ != frame.bpm || fallbackClockRate_ != frame.sampleRate)
+            {
+                fallbackTempoOrigin_ = fallbackQuarterNotePosition_;
+                fallbackTempoFrames_ = 0;
+                fallbackTempo_ = frame.bpm;
+                fallbackClockRate_ = frame.sampleRate;
+            }
+            fallbackTempoFrames_ += samplesInBlock;
+            fallbackQuarterNotePosition_ = fallbackTempoOrigin_
+                + static_cast<double>(fallbackTempoFrames_) / frame.sampleRate * frame.bpm / 60.0;
+        }
     }
     readingStateIndex_.store(-1, std::memory_order_seq_cst);
 }

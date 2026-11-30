@@ -1,5 +1,6 @@
 #include "plugin/PluginEditor.h"
 #include "plugin/DataPaths.h"
+#include "plugin/UserData.h"
 #include "plugin/FactorySampleOrder.h"
 #include "BeatScholarNotices.h"
 
@@ -47,6 +48,11 @@ public:
             addAndMakeVisible(labels_[i]);
             links_[i].setButtonText("License");
             links_[i].onClick = [this, i] {
+                // Original JUCE License opens the browser. Use this build's
+                // licence URL, retaining its bundled notice if dispatch fails.
+                if (i == 0 && juce::URL("https://juce.com/legal/juce-8-licence/")
+                                  .launchInDefaultBrowser())
+                    return;
                 const std::array<const char*, 3> texts { BeatScholarNotices::LICENSE_md,
                     BeatScholarNotices::LICENSE_txt, BeatScholarNotices::OFL_txt };
                 const std::array<int, 3> sizes { BeatScholarNotices::LICENSE_mdSize,
@@ -376,7 +382,7 @@ juce::PopupMenu quantizationMenu(bsl::PatternQuantization current)
     return menu;
 }
 
-juce::Rectangle<int> designRect(int width, int height, float x, float y, float w, float h)
+juce::Rectangle<float> designRectFloat(int width, int height, float x, float y, float w, float h)
 {
     constexpr float designWidth = 1280.0f;
     constexpr float designHeight = 720.0f;
@@ -385,7 +391,12 @@ juce::Rectangle<int> designRect(int width, int height, float x, float y, float w
     const float offsetX = (static_cast<float>(width) - designWidth * scale) * 0.5f;
     const float offsetY = (static_cast<float>(height) - designHeight * scale) * 0.5f;
     return juce::Rectangle<float>(offsetX + x * scale, offsetY + y * scale,
-                                  w * scale, h * scale).toNearestInt();
+                                  w * scale, h * scale);
+}
+
+juce::Rectangle<int> designRect(int width, int height, float x, float y, float w, float h)
+{
+    return designRectFloat(width, height, x, y, w, h).toNearestInt();
 }
 
 float designScale(int width, int height)
@@ -609,10 +620,11 @@ BeatScholarLinuxEditor::BeatScholarLinuxEditor(BeatScholarLinuxProcessor& owner)
     setOpaque(true);
     setWantsKeyboardFocus(true);
     setResizable(true, true);
-    setResizeLimits(960, 540, 1920, 1080);
+    // The original keeps JUCE's default maximum; only the minimum is restricted.
+    setResizeLimits(480, 270, 0x3fffffff, 0x3fffffff);
     if (auto* editorConstrainer = getConstrainer())
         editorConstrainer->setFixedAspectRatio(16.0 / 9.0);
-    setSize(1280, 720);
+    setSize(960, 540);
 
     BeatScholarLinuxProcessor::PlaybackActivity discarded;
     for (int i = 0; i < 2048 && processor_.takePlaybackActivity(discarded); ++i) {} // Do not replay a closed editor's backlog.
@@ -627,6 +639,13 @@ BeatScholarLinuxEditor::BeatScholarLinuxEditor(BeatScholarLinuxProcessor& owner)
     title_.setText("BEAT SCHOLAR", juce::dontSendNotification);
     title_.setColour(juce::Label::textColourId, juce::Colour(lookAndFeel_.palette().text));
     addAndMakeVisible(title_);
+    // Optional locally supplied artwork; the repository contains no vendor logo.
+    const auto wordmarkFile = bsl::dataRoot().getChildFile("Private/BeatScholarWordmark.svg");
+    if (wordmarkFile.existsAsFile() && wordmarkFile.getSize() <= 256 * 1024)
+        if (const auto svg = juce::XmlDocument::parse(wordmarkFile))
+            privateWordmark_ = juce::Drawable::createFromSVG(*svg);
+    title_.setVisible(privateWordmark_ == nullptr);
+
 
     status_.setFont(bsl::ui::font(10.0f));
     status_.setColour(juce::Label::textColourId, juce::Colour(lookAndFeel_.palette().textMuted));
@@ -1335,9 +1354,18 @@ BeatScholarLinuxEditor::BeatScholarLinuxEditor(BeatScholarLinuxProcessor& owner)
         configureSlider(masterControls_[index], 0.0, index == 4 ? 1.5 : 1.0,
                         index == 1 ? 0.0 : 0.001, "");
         if (index == 4)
+        {
             // Original Master: midpoint -12 dB, unity at 79.37%, maximum +6 dB.
             masterControls_[index].setNormalisableRange(juce::NormalisableRange<double>(
                 0.0, 1.9952623844146729, 0.0, 0.3344777524471283));
+            masterControls_[index].textFromValueFunction = [](double gain) {
+                return juce::String(juce::Decibels::gainToDecibels(gain, -100.0), 2) + " dB";
+            };
+            masterControls_[index].valueFromTextFunction = [](const juce::String& text) {
+                const auto db = std::clamp(text.getFloatValue(), -100.0f, 6.0f);
+                return static_cast<double>(juce::Decibels::decibelsToGain(db, -100.0f));
+            };
+        }
         masterLabels_[index].setJustificationType(juce::Justification::centred);
         masterLabels_[index].setFont(bsl::ui::font(14.0f, true));
         masterLabels_[index].setColour(juce::Label::textColourId,
@@ -1401,6 +1429,11 @@ BeatScholarLinuxEditor::BeatScholarLinuxEditor(BeatScholarLinuxProcessor& owner)
         // Original Swing entry accepts its displayed percent suffix.
         if (numericEntryControl_ == &swing_ && text.endsWithChar('%'))
             text = text.dropLastCharacters(1).trimEnd();
+        const bool decibelEntry = numericEntryControl_ == &masterControls_[4]
+                                  || (numericEntryControl_ != nullptr
+                                      && numericEntryControl_->getComponentID() == "sound.5");
+        if (decibelEntry && text.endsWithIgnoreCase("dB"))
+            text = text.dropLastCharacters(2).trimEnd();
         const auto utf8 = text.toRawUTF8();
         char* end = nullptr;
         const double value = std::strtod(utf8, &end);
@@ -1460,6 +1493,9 @@ BeatScholarLinuxEditor::BeatScholarLinuxEditor(BeatScholarLinuxProcessor& owner)
     }
     configureModuleControls();
     observedStateRevision_ = processor_.restoredStateRevision();
+    // Reuse unchanged controls while the playback canvas is repainted.
+    for (auto* child : getChildren())
+        child->setBufferedToImage(true);
     startTimer(0, 50);
     startTimer(1, 10); // Original PadMeter has its own 100 Hz audio-level reader.
 }
@@ -1511,6 +1547,9 @@ void BeatScholarLinuxEditor::configureSlider(juce::Slider& slider, double minimu
 {
     slider.setRange(minimum, maximum, interval);
     slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    // Original insert/master dots span 240 degrees, from lower-left to lower-right.
+    slider.setRotaryParameters(juce::MathConstants<float>::pi * (4.0f / 3.0f),
+                               juce::MathConstants<float>::pi * (8.0f / 3.0f), true);
     slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 58, 18);
     slider.setTextValueSuffix(suffix);
     slider.setDoubleClickReturnValue(false, minimum <= 0.0 && maximum >= 0.0 ? 0.0 : minimum);
@@ -1558,9 +1597,10 @@ juce::Rectangle<float> BeatScholarLinuxEditor::laneControlBounds(std::size_t lan
     {
         const auto controls = cell.reduced(4.0f * scale, 5.0f * scale);
         const auto compact = controls.withSizeKeepingCentre(
-            std::min(controls.getWidth(), 26.0f * scale), controls.getHeight());
+            std::min(controls.getWidth(), (80.0f / 3.0f) * scale), controls.getHeight());
         // Original three- and four-lane captures at 960px: 20px-wide frames,
-        // 16px pitch, 14px S/M/minus and a 12px plus. Share pixel alignment
+        // widening to 27px at 1280px; 16px pitch, 14px S/M/minus and a 12px
+        // plus at 960px. Share pixel alignment
         // with input so the two-pixel gaps stay inactive.
         return { std::round(compact.getX()),
                  std::floor(compact.getCentreY() - 38.0f * scale
@@ -1775,38 +1815,75 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     clampView();
     const float scale = designScale(getWidth(), getHeight());
     const auto drawActionGlyph = [this, &graphics, scale](juce::Rectangle<float> area, int glyph) {
-        const float stroke = std::max(1.0f, scale);
-        graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
-        graphics.drawRect(area.reduced(stroke * 0.5f), stroke);
-        const auto pageArea = area.reduced(3.0f * scale, 2.0f * scale);
-        area = area.reduced(4.0f * scale);
+        if (processor_.projectState().ui.darkMode)
+        {
+            // Paired original Init captures: Dark Mode uses compact grey
+            // controls and a minus for Remove. The hit targets stay unchanged.
+            const auto frame = area.withWidth(21.0f * scale)
+                .translated(glyph == 2 ? 3.0f * scale : 0.0f, 4.0f / 3.0f * scale);
+            const float stroke = std::max(1.0f, scale);
+            graphics.setColour(juce::Colour(glyph == 2 ? 0xff484848U : 0xff555555U));
+            if (glyph == 2)
+            {
+                graphics.fillRect(frame.withHeight(stroke));
+                graphics.fillRect(frame.withWidth(stroke));
+                graphics.fillRect(frame.withTop(frame.getBottom() - stroke));
+            }
+            else
+                graphics.drawRect(frame, stroke);
+            if (glyph == 0)
+            {
+                const auto page = frame.withSizeKeepingCentre(8.0f * scale, 10.0f * scale);
+                graphics.setColour(juce::Colour(0xffb9b9b9U));
+                graphics.fillRect(page.translated(-1.0f * scale, -1.0f * scale));
+                graphics.setColour(juce::Colour(0xff909090U));
+                graphics.fillRect(page.translated(1.0f * scale, 1.0f * scale));
+            }
+            else
+            {
+                const auto mark = frame.withSizeKeepingCentre(10.0f * scale, 10.0f * scale);
+                graphics.setColour(juce::Colour(0xff8c8c8cU));
+                graphics.drawLine(mark.getX(), mark.getCentreY(), mark.getRight(), mark.getCentreY(), stroke);
+                if (glyph == 1)
+                    graphics.drawLine(mark.getCentreX(), mark.getY(), mark.getCentreX(), mark.getBottom(), scale);
+            }
+            return;
+        }
+        // The light-theme card controls use the same compact footprint as
+        // the original captures, independently of their larger hit targets.
+        const auto frame = area.withSize(20.75f * scale, (glyph == 0 ? 16.0f : 16.25f) * scale)
+            .translated((glyph == 2 ? 3.25f : 0.25f) * scale,
+                        (glyph == 0 ? 3.0f : 1.5f) * scale);
+        graphics.setColour(juce::Colours::white);
+        graphics.drawRect(frame, 0.875f * scale);
         if (glyph == 0)
         {
-            // Original Bars controls show upright overlapping pages, with
-            // the filled foreground page below and right of the outline.
-            const auto page = pageArea.withSizeKeepingCentre(pageArea.getWidth() * 0.45f,
-                                                             pageArea.getHeight() * 0.70f);
-            graphics.drawRect(page.translated(-1.0f * scale, -1.0f * scale), stroke);
+            // The original's overlapping pages have rounded corners and sit
+            // above the centre of the frame in both reference window sizes.
+            const auto page = juce::Rectangle<float>(frame.getX() + 5.75f * scale,
+                frame.getY() + 2.375f * scale, 7.25f * scale, 8.625f * scale);
+            graphics.setColour(juce::Colour(0xffa7b0e1U));
+            graphics.fillRoundedRectangle(page, 0.75f * scale);
             graphics.setColour(juce::Colours::white);
-            graphics.fillRect(page.translated(1.0f * scale, 1.0f * scale));
+            graphics.fillRoundedRectangle(page.translated(1.75f * scale, 2.75f * scale), 0.75f * scale);
         }
         else if (glyph == 1)
         {
-            graphics.drawLine(area.getCentreX(), area.getY(), area.getCentreX(), area.getBottom(), stroke);
-            graphics.drawLine(area.getX(), area.getCentreY(), area.getRight(), area.getCentreY(), stroke);
+            const auto mark = frame.withSizeKeepingCentre(11.25f * scale, 10.75f * scale);
+            graphics.drawLine(mark.getCentreX(), mark.getY(), mark.getCentreX(), mark.getBottom(), 1.25f * scale);
+            graphics.drawLine(mark.getX(), mark.getCentreY(), mark.getRight(), mark.getCentreY(), 1.25f * scale);
         }
         else
         {
-            const auto side = std::min(area.getWidth(), area.getHeight());
-            const auto cross = area.withSizeKeepingCentre(side, side);
-            graphics.drawLine(juce::Line<float>(cross.getTopLeft(), cross.getBottomRight()), stroke);
-            graphics.drawLine(juce::Line<float>(cross.getTopRight(), cross.getBottomLeft()), stroke);
+            const auto cross = frame.withSizeKeepingCentre(8.0f * scale, 8.0f * scale);
+            graphics.drawLine(juce::Line<float>(cross.getTopLeft(), cross.getBottomRight()), 1.5f * scale);
+            graphics.drawLine(juce::Line<float>(cross.getTopRight(), cross.getBottomLeft()), 1.5f * scale);
         }
     };
     const auto drawHeaderActionGlyph = [this, &graphics, scale](juce::Rectangle<float> area, int glyph) {
-        // Original 1.6.2 header captures at 960/1280: white frames, filled
-        // overlapping pages, and compact 1.5px Add/Remove strokes. Keep the
-        // arrangement-card drawing and the shared header hit bounds unchanged.
+        // Original header captures use filled overlapping pages and compact
+        // strokes; Dark Mode dims the controls and replaces Remove's X with a
+        // minus. The shared header hit bounds stay unchanged.
         const float x = std::round(area.getX() + 0.5f * scale);
         const float offsetY = (getHeight() - 720.0f * scale) * 0.5f;
         const float y = std::floor(offsetY + 82.0f * scale);
@@ -1814,13 +1891,22 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
             return juce::Rectangle<float>(x + left * scale, y + top * scale,
                                            width * scale, height * scale);
         };
-        graphics.setColour(juce::Colours::white);
-        graphics.drawRect(rect(0.0f, 0.0f, 24.0f, 18.0f), scale);
+        const bool dark = processor_.projectState().ui.darkMode;
+        graphics.setColour(dark ? juce::Colour(0xff555555U) : juce::Colours::white);
+        if (dark && glyph == 2)
+        {
+            graphics.fillRect(rect(0.0f, 0.0f, 24.0f, 1.0f));
+            graphics.fillRect(rect(0.0f, 0.0f, 1.0f, 18.0f));
+            graphics.fillRect(rect(0.0f, 17.0f, 24.0f, 1.0f));
+        }
+        else
+            graphics.drawRect(rect(0.0f, 0.0f, 24.0f, 18.0f), scale);
+        graphics.setColour(dark ? juce::Colour(0xff8c8c8cU) : juce::Colours::white);
         if (glyph == 0)
         {
-            graphics.setColour(juce::Colour(0xffa7b0e1U));
+            graphics.setColour(juce::Colour(dark ? 0xffb9b9b9U : 0xffa7b0e1U));
             graphics.fillRect(rect(6.75f, 2.875f, 8.5f, 9.75f));
-            graphics.setColour(juce::Colours::white);
+            graphics.setColour(dark ? juce::Colour(0xff909090U) : juce::Colours::white);
             graphics.fillRect(rect(8.75f, 5.875f, 8.5f, 9.75f));
         }
         else if (glyph == 1)
@@ -1830,6 +1916,11 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         }
         else
         {
+            if (dark)
+            {
+                graphics.fillRect(rect(7.0f, 7.5f, 9.0f, 2.0f));
+                return;
+            }
             const auto cross = rect(7.5f, 0.0f, 8.0f, 8.0f)
                                    .withY(offsetY + 87.25f * scale);
             graphics.drawLine(juce::Line<float>(cross.getTopLeft(), cross.getBottomRight()), 1.5f * scale);
@@ -1838,23 +1929,41 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     };
     graphics.fillAll(juce::Colour(lookAndFeel_.palette().background));
 
-    const auto toolbar = designRect(getWidth(), getHeight(), 8.0f, 8.0f, 1264.0f, 46.0f);
+    // The strip below the header shares the canvas-band shading. Lower panels
+    // begin below it, leaving the last toolbar row unobscured.
+    const auto toolbarBand = designRect(getWidth(), getHeight(), 0.0f, 60.0f, 1280.0f, 20.0f / 3.0f);
+    setGridBandFill(graphics, lookAndFeel_.palette(), getWidth(), getHeight(), scale);
+    graphics.fillRect(toolbarBand);
+    const auto toolbar = designRect(getWidth(), getHeight(), 8.0f, 8.0f, 1264.0f, 160.0f / 3.0f);
     // Original toolbar capture uses a distinct background from the lower panels.
     graphics.setColour(juce::Colour(processor_.projectState().ui.darkMode
-                                       ? lookAndFeel_.palette().panel : 0xff14142fU));
+                                       ? lookAndFeel_.palette().header : 0xff14142fU));
     graphics.fillRect(toolbar);
 
-    // The manual's wordmark is text crossed by a thin geometric star.
-    const auto mark = designRect(getWidth(), getHeight(), 83.0f, 14.0f, 38.0f, 34.0f).toFloat();
-    graphics.setColour(juce::Colour(lookAndFeel_.palette().text).withAlpha(0.62f));
-    for (int index = 0; index < 8; ++index)
+    if (privateWordmark_ != nullptr)
     {
-        const float angle = juce::MathConstants<float>::twoPi * static_cast<float>(index) / 8.0f;
-        graphics.drawLine(mark.getCentreX(), mark.getCentreY(),
-                          mark.getCentreX() + std::cos(angle) * mark.getWidth() * 0.55f,
-                          mark.getCentreY() + std::sin(angle) * mark.getHeight() * 0.55f,
-                          std::max(0.7f, scale * 0.75f));
+        const auto* svg = dynamic_cast<const juce::DrawableComposite*>(privateWordmark_.get());
+        const auto source = svg != nullptr ? svg->getContentArea() : privateWordmark_->getDrawableBounds();
+        // Preserve the SVG canvas margins, rather than enlarging the visible paths.
+        privateWordmark_->draw(graphics, 1.0f,
+            juce::RectanglePlacement(juce::RectanglePlacement::centred).getTransformToFit(source,
+                designRectFloat(getWidth(), getHeight(), 46.0f / 3.0f, 40.0f / 3.0f,
+                                400.0f / 3.0f, 124.0f / 3.0f)));
     }
+    else
+    {
+        const auto mark = designRect(getWidth(), getHeight(), 83.0f, 14.0f, 38.0f, 34.0f).toFloat();
+        graphics.setColour(juce::Colour(lookAndFeel_.palette().text).withAlpha(0.62f));
+        for (int index = 0; index < 8; ++index)
+        {
+            const float angle = juce::MathConstants<float>::twoPi * static_cast<float>(index) / 8.0f;
+            graphics.drawLine(mark.getCentreX(), mark.getCentreY(),
+                              mark.getCentreX() + std::cos(angle) * mark.getWidth() * 0.55f,
+                              mark.getCentreY() + std::sin(angle) * mark.getHeight() * 0.55f,
+                              std::max(0.7f, scale * 0.75f));
+        }
+    }
+    graphics.setColour(juce::Colour(lookAndFeel_.palette().text).withAlpha(0.62f));
     for (const float x : { 427.0f, 784.0f, 1048.0f })
     {
         const auto divider = designRect(getWidth(), getHeight(), x, 14.0f, 1.5f, 34.0f);
@@ -1862,7 +1971,7 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     }
     graphics.setFont(bsl::ui::font(14.0f * scale, true));
     graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
-    graphics.drawText("Swing", designRect(getWidth(), getHeight(), 450.0f, 18.0f, 70.0f, 15.0f),
+    graphics.drawText("Swing", designRect(getWidth(), getHeight(), 449.0f, 18.0f, 70.0f, 15.0f),
                       juce::Justification::centred);
     graphics.setFont(bsl::ui::font(10.0f * scale, true));
     graphics.drawText(juce::String(static_cast<int>(requestedSubdivision_)),
@@ -1894,7 +2003,9 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     float firstQuarter = 0.0f;
     graphics.saveState();
     graphics.reduceClipRegion(header.toNearestInt());
-    graphics.setFont(bsl::ui::font(20.0f * scale, true));
+    if (state.ui.darkMode)
+        graphics.reduceClipRegion(header.withBottom(static_cast<float>(pattern.getY())).toNearestInt());
+    graphics.setFont(bsl::ui::font(20.0f * scale));
     for (std::size_t bar = 0; bar < current.bars.size(); ++bar)
     {
         const auto& meter = current.bars[bar];
@@ -1910,9 +2021,11 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         for (const float edge : { bounds.getX(), bounds.getRight() })
             graphics.fillRect(juce::roundToInt(edge), juce::roundToInt(bounds.getY()),
                               dividerWidth, juce::roundToInt(bounds.getHeight()));
-        graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
+        graphics.setColour(state.ui.darkMode ? juce::Colour(lookAndFeel_.palette().text)
+                                            : juce::Colour(0xffd7dbf6));
         const auto meterArea = bounds.withSizeKeepingCentre(std::min(bounds.getWidth() * 0.45f, 120.0f * scale),
-                                                            bounds.getHeight());
+                                                            bounds.getHeight())
+            .withCentre({bounds.getCentreX(), (getHeight() - 720.0f * scale) * 0.5f + 90.0f * scale});
         if (bounds.getWidth() < 110.0f * scale)
         {
             graphics.drawText(juce::String(meter.numerator), meterArea.withHeight(meterArea.getHeight() * 0.5f),
@@ -1922,13 +2035,15 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         }
         else
         {
-            graphics.drawText(juce::String(meter.numerator), meterArea.withTrimmedRight(meterArea.getWidth() * 0.5f + 16.0f * scale),
+            graphics.drawText(juce::String(meter.numerator), meterArea.withTrimmedRight(meterArea.getWidth() * 0.5f + 14.0f * scale),
                               juce::Justification::centredRight);
-            graphics.drawLine(meterArea.getCentreX(), meterArea.getY() + meterArea.getHeight() * 0.23f,
-                              meterArea.getCentreX(), meterArea.getBottom() - meterArea.getHeight() * 0.23f,
-                              std::max(1.0f, scale));
+            // Keep the measured two-pixel stem and fractional endpoint coverage.
+            const float separatorHeight = 21.0f * scale + 0.5f;
+            graphics.fillRect(static_cast<float>(juce::roundToInt(meterArea.getCentreX()) - 1),
+                              meterArea.getCentreY() - separatorHeight * 0.5f,
+                              2.0f, separatorHeight);
             graphics.drawText(juce::String(meter.denominator),
-                              meterArea.withTrimmedLeft(meterArea.getWidth() * 0.5f + 16.0f * scale),
+                              meterArea.withTrimmedLeft(meterArea.getWidth() * 0.5f + 14.0f * scale),
                               juce::Justification::centredLeft);
         }
         if (auto actions = barHeaderActions(bounds, scale); !actions.isEmpty())
@@ -1955,11 +2070,15 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         || (!laneModifiers.isAltDown()
             && (brush_ == Brush::slicer || brush_ == Brush::randomizer
                 || juce::KeyPress::isKeyCurrentlyDown('/')));
-    const auto laneRail = designRect(getWidth(), getHeight(), 8.0f, 66.0f, 50.0f, 430.0f);
-    graphics.setColour(juce::Colour(lookAndFeel_.palette().panel));
+    // Original 960/1280 captures: the rail has no outer frame and shares
+    // the canvas-band background. Keep the existing control hit bounds.
+    setGridBandFill(graphics, lookAndFeel_.palette(), getWidth(), getHeight(), scale);
+    graphics.fillRect(designRect(getWidth(), getHeight(), 0.0f, 60.0f, 67.0f, 439.0f)
+                          .withTop(toolbarBand.getBottom()));
+    const auto laneRail = designRect(getWidth(), getHeight(), 20.0f / 3.0f, 200.0f / 3.0f,
+                                    160.0f / 3.0f, 1280.0f / 3.0f);
+    graphics.setColour(juce::Colour(lookAndFeel_.palette().patternCanvas));
     graphics.fillRect(laneRail);
-    graphics.setColour(juce::Colour(lookAndFeel_.palette().border));
-    graphics.drawRect(laneRail.toFloat(), std::max(1.0f, scale));
     const auto addLane = designRect(getWidth(), getHeight(), 8.0f, 66.0f, 50.0f, 48.0f);
     graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
     const auto addCentre = addLane.toFloat().getCentre().translated(0.0f, -4.0f / 3.0f * scale);
@@ -1981,7 +2100,8 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         const float pitch = cell.getHeight() + scale;
         const float rowY = pattern.getY() + (static_cast<float>(lane) - verticalScroll_) * pitch;
         setGridBandFill(graphics, lookAndFeel_.palette(), getWidth(), getHeight(), scale);
-        graphics.fillRect(cell.getX(), rowY, cell.getWidth(), pitch / 19.0f);
+        graphics.fillRect(static_cast<float>(laneRail.getX()), rowY,
+                          static_cast<float>(laneRail.getWidth()), pitch / 19.0f);
         graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
         if (wholeLaneAction)
         {
@@ -2094,7 +2214,7 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     graphics.setColour(juce::Colour(state.ui.darkMode
                                        ? lookAndFeel_.palette().panel
                                        : lookAndFeel_.palette().patternCanvas));
-    graphics.fillRect(arrangement);
+    graphics.fillRect(arrangement.withTop(toolbarBand.getBottom()));
     graphics.setColour(juce::Colour(lookAndFeel_.palette().verticalScrollGutter));
     graphics.fillRect(designRect(getWidth(), getHeight(), 1136.0f, 66.0f, 24.0f, 458.0f));
     graphics.fillRect(designRect(getWidth(), getHeight(), 8.0f, 499.0f, 1152.0f, 26.0f));
@@ -2123,7 +2243,9 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     {
         const auto padArea = arrangementPadBounds();
         const juce::Graphics::ScopedSaveState savedGraphics(graphics);
-        graphics.reduceClipRegion(padArea);
+        // Short Bars cards paint a fractional right edge beyond their input bounds.
+        graphics.reduceClipRegion(!state.ui.patternMode && shortBarList()
+            ? padArea.withWidth(padArea.getWidth() + 1) : padArea);
         if (state.ui.patternMode)
         {
             for (std::size_t index = 0; index < state.patterns.size(); ++index)
@@ -2132,16 +2254,23 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
                 if (bounds.getY() >= padArea.getBottom()) break;
                 if (bounds.getBottom() <= padArea.getY()) continue;
                 const bool selected = index == state.activePattern;
+                // Preserve the reference's fractional painted edges while keeping
+                // card input and child-control bounds on the existing integer grid.
+                const auto paintBounds = shortPatternList()
+                    ? designRectFloat(getWidth(), getHeight(), 1164.0f,
+                        123.0f + (static_cast<float>(index) - arrangementScroll_) * 82.0f,
+                        97.0f, 74.0f)
+                    : bounds.toFloat();
                 // Normal-theme reference cards share a subdued fill; selection
                 // changes only the thin border, not the card background.
                 graphics.setColour(juce::Colour(state.ui.darkMode
-                    ? (selected ? lookAndFeel_.palette().panelRaised : lookAndFeel_.palette().panel)
+                    ? (selected ? 0xff1e1e1eU : lookAndFeel_.palette().panel)
                     : 0xff19192fU));
-                graphics.fillRect(bounds);
+                graphics.fillRect(paintBounds);
                 graphics.setColour(juce::Colour(state.ui.darkMode
-                    ? (selected ? lookAndFeel_.palette().borderBright : lookAndFeel_.palette().border)
+                    ? (selected ? 0xffadb1cbU : lookAndFeel_.palette().border)
                     : (selected ? 0xffadb1cbU : 0xff39395bU)));
-                graphics.drawRect(bounds, state.ui.darkMode && selected ? 2 : 1);
+                graphics.drawRect(paintBounds, 1.0f);
                 graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
                 // Match the original Patterns card title at the 960px reference size.
                 graphics.setFont(bsl::ui::font(18.0f * scale, true).withHorizontalScale(1.1f));
@@ -2150,7 +2279,8 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
                                                        juce::roundToInt(3.0f * scale)),
                                         juce::Justification::centred, 1);
                 for (const int action : { 1, 2, 0 })
-                    drawActionGlyph(arrangementCardActionBounds(bounds.toFloat(), scale, action), action);
+                    drawActionGlyph(arrangementCardActionBounds(
+                        action == 0 && !state.ui.darkMode ? paintBounds : bounds.toFloat(), scale, action), action);
                 // Restore the note label font after drawing the action controls.
                 graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
                 graphics.setFont(bsl::ui::font(9.0f * scale, true));
@@ -2167,33 +2297,47 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
                 const auto bounds = arrangementItemBounds(index);
                 if (bounds.getY() >= padArea.getBottom()) break;
                 if (bounds.getBottom() <= padArea.getY()) continue;
-                graphics.setColour(juce::Colour(lookAndFeel_.palette().arrangementCard));
-                graphics.fillRect(bounds);
-                // Original normal-theme Bars cards have filled edges, without
-                // a contrasting selection frame. Keep the alternate theme intact.
-                if (state.ui.darkMode)
-                {
-                    graphics.setColour(index == state.ui.selectedBar
-                                           ? juce::Colour(lookAndFeel_.palette().borderBright)
-                                           : juce::Colour(lookAndFeel_.palette().border));
-                    graphics.drawRect(bounds, index == state.ui.selectedBar ? 2 : 1);
-                }
-                graphics.setColour(juce::Colour(lookAndFeel_.palette().text));
-                graphics.setFont(lookAndFeel_.getPopupMenuFont().withHeight(19.0f * scale));
-                const auto meterBounds = bounds.toFloat();
+                // Both reference themes use filled Bars cards without an outer
+                // selection frame. Patterns retain their separate bordered style.
+                // The 960px capture has half-covered top/bottom edges and a
+                // half-covered right edge. Keep these painted edges fractional;
+                // input/action bounds remain on their existing integer grid.
+                const auto paintBounds = shortBarList()
+                    ? designRectFloat(getWidth(), getHeight(), 1164.0f,
+                        123.333333f + (static_cast<float>(index) - arrangementScroll_) * 83.0f,
+                        98.0f, 74.666667f)
+                    : bounds.toFloat();
+                graphics.setColour(juce::Colour(state.ui.darkMode
+                    ? 0xff1e1e1eU : lookAndFeel_.palette().arrangementCard));
+                graphics.fillRect(paintBounds);
+                graphics.setColour(juce::Colour(0xffd7dbf6));
+                graphics.setFont(lookAndFeel_.getBarMeterFont().withHeight(21.0f * scale));
+                const auto meterBounds = paintBounds;
                 const float meterCentre = meterBounds.getCentreX() + 2.0f * scale;
                 graphics.drawText(juce::String(current.bars[index].numerator),
-                                  meterBounds.withRight(meterCentre - 12.0f * scale),
+                                  meterBounds.withRight(meterCentre - 11.0f * scale),
                                   juce::Justification::centredRight);
                 graphics.drawText(juce::String(current.bars[index].denominator),
-                                  meterBounds.withLeft(meterCentre + 12.0f * scale),
+                                  meterBounds.withLeft(meterCentre + 11.0f * scale),
                                   juce::Justification::centredLeft);
-                graphics.setColour(juce::Colour(lookAndFeel_.palette().text).withAlpha(0.4f));
-                graphics.drawLine(meterCentre, meterBounds.getCentreY() - 8.0f * scale,
-                                  meterCentre, meterBounds.getCentreY() + 8.0f * scale,
-                                  std::max(1.0f, scale));
+                graphics.setColour(juce::Colour(lookAndFeel_.palette().text)
+                    .withAlpha(state.ui.darkMode ? 1.0f : 0.4f));
+                // Match the reference separator's fractional coverage and height.
+                const float separatorX = meterCentre - 0.25f * scale;
+                const float separatorY = meterBounds.getCentreY() - scale;
+                graphics.drawLine(separatorX, separatorY - (53.0f / 6.0f) * scale,
+                                  separatorX, separatorY + (53.0f / 6.0f) * scale,
+                                  (5.0f / 3.0f) * scale);
+                // The light Bars Copy control aligns with Patterns, despite
+                // the slightly taller Bars background and list spacing.
+                const auto copyBounds = shortBarList()
+                    ? designRectFloat(getWidth(), getHeight(), 1164.0f,
+                        123.0f + (static_cast<float>(index) - arrangementScroll_) * 83.0f,
+                        97.0f, 74.0f)
+                    : bounds.toFloat();
                 for (const int action : { 1, 2, 0 })
-                    drawActionGlyph(arrangementCardActionBounds(bounds.toFloat(), scale, action), action);
+                    drawActionGlyph(arrangementCardActionBounds(
+                        action == 0 && !state.ui.darkMode ? copyBounds : bounds.toFloat(), scale, action), action);
             }
         }
 
@@ -2204,12 +2348,15 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
     // Original 1.6.2 captures: zoom-rail-original-20261126/18 and /23.
     // Separate modules leave canvas-coloured gaps; their 30 px headers start at y525.
     // Child controls have independent measured positions and must not shift with the frames.
-    graphics.setColour(juce::Colour(lookAndFeel_.palette().patternCanvas));
+    graphics.setColour(juce::Colour(state.ui.darkMode ? lookAndFeel_.palette().background
+                                                    : lookAndFeel_.palette().patternCanvas));
     graphics.fillRect(lower);
 
     const auto kit = designRect(getWidth(), getHeight(), 7.0f, 525.0f, 395.0f, 188.0f);
     const auto sound = soundBounds();
     const auto master = masterBounds();
+    constexpr std::array<std::array<float, 2>, 6> bodies {{{410, 154}, {573, 53},
+        {634, 54}, {696, 166}, {870, 114}, {991, 66}}};
     int sectionIndex = 0;
     for (auto section : { kit, sound, master })
     {
@@ -2219,8 +2366,24 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
             setLowerBodyFill(graphics, lookAndFeel_.palette(), getWidth(), getHeight(), scale, sectionIndex);
         ++sectionIndex;
         graphics.fillRect(section);
-        graphics.setColour(juce::Colour(lookAndFeel_.palette().lowerBorder));
-        graphics.drawRect(section.toFloat(), std::max(1.0f, scale));
+        if (state.ui.darkMode && section == sound && module_ != Module::randomizer)
+        {
+            // The original dark theme separates flat bodies with canvas gaps.
+            // Fractional edges preserve their coverage at the 960px size.
+            graphics.setColour(juce::Colour(lookAndFeel_.palette().background));
+            graphics.fillRect(section);
+            graphics.setColour(juce::Colour(lookAndFeel_.palette().panel));
+            const float offsetX = (getWidth() - 1280.0f * scale) * 0.5f;
+            const float offsetY = (getHeight() - 720.0f * scale) * 0.5f;
+            for (const auto& body : bodies)
+                graphics.fillRect(juce::Rectangle<float>(offsetX + body[0] * scale,
+                    offsetY + 555.0f * scale, body[1] * scale, 158.0f * scale));
+        }
+        if (!state.ui.darkMode)
+        {
+            graphics.setColour(juce::Colour(lookAndFeel_.palette().lowerBorder));
+            graphics.drawRect(section.toFloat(), std::max(1.0f, scale));
+        }
         graphics.setColour(juce::Colour(lookAndFeel_.palette().lowerHeader));
         const float headerHeight = module_ == Module::randomizer && section == sound ? 34.0f : 30.0f;
         graphics.fillRect(section.removeFromTop(juce::roundToInt(headerHeight * scale)));
@@ -2233,6 +2396,7 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
                           juce::Justification::centred);
     // Original 1.6.2 lower header is wider than the neighbouring label font.
     graphics.setFont(bsl::ui::font(18.0f * scale, true).withHorizontalScale(1.07f));
+    graphics.setColour(juce::Colour(0xffd7dbf6U));
     graphics.drawText("Master", designRect(getWidth(), getHeight(), 1068.0f, 527.0f, 206.0f, 30.0f),
                       juce::Justification::centred);
 
@@ -2320,6 +2484,30 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
             graphics.strokePath(waveform, juce::PathStrokeType(std::max(1.5f, 2.75f * scale),
                                                                juce::PathStrokeType::curved));
         }
+        else if (const auto* artwork = lookAndFeel_.privateDrumArtwork(state.ui.selectedPad))
+        {
+            const auto* svg = dynamic_cast<const juce::DrawableComposite*>(artwork);
+            const auto source = svg != nullptr ? svg->getContentArea() : artwork->getDrawableBounds();
+            // Keep transparent canvas margins and the SVG's own colours. The
+            // selected sample body's audio-driven glow remains underneath.
+            auto canvas = juce::Rectangle<float>(454.75f, 592.5f, 66.5f, 66.5f * 82.0f / 73.0f);
+            // The original uses a smaller body for the two dual-layer drums;
+            // the cymbal and tom artwork also retain their measured scale.
+            switch (state.ui.selectedPad)
+            {
+                case 0: case 1: canvas = { 457.5f, 587.5f, 60.5f, 60.5f * 82.0f / 73.0f }; break;
+                case 5: case 6: case 9: case 10:
+                    canvas = { 453.5f, 591.25f, 68.5f, 68.5f * 82.0f / 73.0f }; break;
+                case 8: canvas = { 457.0f, 594.75f, 62.25f, 62.25f * 82.0f / 73.0f }; break;
+                case 13: canvas = { 455.0f, 593.0f, 66.0f, 66.0f * 82.0f / 73.0f }; break;
+                case 14: canvas = { 455.0f, 592.75f, 66.25f, 66.25f * 82.0f / 73.0f }; break;
+                default: break;
+            }
+            artwork->draw(graphics, 1.0f,
+                juce::RectanglePlacement(juce::RectanglePlacement::centred).getTransformToFit(source,
+                    designRectFloat(getWidth(), getHeight(), canvas.getX(), canvas.getY(),
+                                    canvas.getWidth(), canvas.getHeight())));
+        }
         else
         {
             // Keep measured sample contours on fractional coordinates when
@@ -2335,10 +2523,8 @@ void BeatScholarLinuxEditor::paint(juce::Graphics& graphics)
         // Original 1.6.2 has separate framed bodies, leaving 9-11px gaps.
         // The translucent blue-grey edge retains the shading underneath it.
         graphics.setColour(juce::Colour(lookAndFeel_.palette().lowerBodyFrame));
-        constexpr std::array<std::array<float, 2>, 6> bodies {{{410, 154}, {573, 53},
-            {634, 54}, {696, 166}, {870, 114}, {991, 66}}};
         // The separate custom sample tile has no factory-module frame.
-        for (std::size_t index = custom ? 1 : 0; index < bodies.size(); ++index)
+        for (std::size_t index = custom ? 1 : 0; !state.ui.darkMode && index < bodies.size(); ++index)
         {
             const auto& body = bodies[index];
             graphics.drawRect(designRect(getWidth(), getHeight(), body[0], 555.0f,
@@ -2400,9 +2586,26 @@ void BeatScholarLinuxEditor::paintPattern(juce::Graphics& graphics, juce::Rectan
             graphics.setColour(juce::Colour(lookAndFeel_.palette().patternCanvas));
             graphics.fillRect(cell);
             graphics.setColour(juce::Colour(lookAndFeel_.palette().grid));
-            graphics.drawRect(cell, std::max(1.0f, scale));
+            const float gridWidth = std::max(1.0f, scale);
+            if (state.ui.darkMode)
+            {
+                // Dark reference rows have only vertical cell boundaries;
+                // horizontal separators are the canvas bands drawn below.
+                graphics.fillRect(cell.withWidth(gridWidth));
+                graphics.fillRect(cell.withX(cell.getRight() - gridWidth).withWidth(gridWidth));
+            }
+            else
+                graphics.drawRect(cell, gridWidth);
         }
     }
+
+    // Keep the outer side edges above the cells, but below the horizontal
+    // lane bands. Original Init captures use a brighter edge than the grid.
+    graphics.setColour(juce::Colour(state.ui.darkMode
+        ? 0xff313131U : lookAndFeel_.palette().barHeaderDivider));
+    const float sideWidth = std::max(1.0f, scale);
+    graphics.fillRect(area.withWidth(sideWidth));
+    graphics.fillRect(area.withX(area.getRight() - sideWidth).withWidth(sideWidth));
 
     setGridBandFill(graphics, lookAndFeel_.palette(), getWidth(), getHeight(), scale);
     for (std::size_t laneIndex = 0; laneIndex < laneCount; ++laneIndex)
@@ -2655,7 +2858,7 @@ void BeatScholarLinuxEditor::resized()
                 // Character dials use the smaller insert-control rings in the
                 // Samples & Sounds tutorial; send controls are deliberately larger.
                 soundControls_[index].setBounds(index < 4
-                    ? designRect(getWidth(), getHeight(), characterPositions[index].x + 7.0f,
+                    ? designRect(getWidth(), getHeight(), characterPositions[index].x + (index == 0 ? 6.0f : 7.0f),
                                  index % 2 == 0 ? 591.0f : 668.0f, 40.0f, 40.0f)
                     : designRect(getWidth(), getHeight(), characterPositions[index].x,
                                  characterPositions[index].y + 12.0f, 54.0f, 55.0f));
@@ -2680,7 +2883,7 @@ void BeatScholarLinuxEditor::resized()
             {
                 // Match the original client capture: insert rings are smaller
                 // than send rings, and the lower row aligns with Damp/Fine.
-                constexpr std::array<float, 3> dialOffsets { 4.0f, 5.0f, 7.0f };
+                constexpr std::array<float, 3> dialOffsets { 5.0f, 5.0f, 7.0f };
                 effectControls_[index].setBounds(designRect(getWidth(), getHeight(),
                     effectPositions[index].x + dialOffsets[index % 3],
                     index < 3 ? 591.0f : 668.0f, 40.0f, 40.0f));
@@ -2720,7 +2923,7 @@ void BeatScholarLinuxEditor::resized()
     auto addBounds = designRect(getWidth(), getHeight(),
                                 shortBarList() || shortPatternList() ? 1164.0f : 1161.0f,
                                 456.0f, shortBarList() || shortPatternList() ? 97.0f : 99.0f,
-                                shortPatternList() ? 62.0f : shortBarList() ? 64.0f : 46.0f);
+                                shortPatternList() || shortBarList() ? 64.0f : 46.0f);
     const auto& arrangementState = processor_.projectState();
     if (maximumArrangementScroll() == 0.0f)
     {
@@ -2974,6 +3177,9 @@ void BeatScholarLinuxEditor::mouseDoubleClick(const juce::MouseEvent& event)
     {
         numericEntryBar_.reset();
         numericEntryControl_ = slider;
+        numericEntry_.setInputRestrictions(32, (slider == &masterControls_[4]
+                                              || slider->getComponentID() == "sound.5")
+                                                 ? "0123456789.+-eE% dDbB" : "0123456789.+-eE%");
         numericEntry_.setTitle("Numeric value");
         numericEntry_.setText(slider->textFromValueFunction
                                   ? slider->textFromValueFunction(slider->getValue())
@@ -2990,13 +3196,46 @@ void BeatScholarLinuxEditor::mouseDoubleClick(const juce::MouseEvent& event)
         const auto& state = processor_.projectState();
         const auto& meter = state.patterns[state.activePattern].bars[*bar];
         numericEntryControl_ = nullptr;
+        numericEntry_.setInputRestrictions(32, "0123456789.+-eE%");
         numericEntryBar_ = BarMeterEntry { state.activePattern, *bar, *denominator,
                                           processor_.restoredStateRevision() };
         numericEntry_.setTitle(*denominator ? "Bar note value" : "Bar beat count");
         numericEntry_.setText(juce::String(*denominator ? meter.denominator : meter.numerator), false);
     }
-    numericEntry_.setBounds(std::clamp(centre.x - 48, 0, std::max(0, getWidth() - 96)),
-                            std::clamp(centre.y - 13, 0, std::max(0, getHeight() - 26)), 96, 26);
+    const bool padLevelEntry = slider != nullptr && slider->getComponentID() == "sound.5";
+    numericEntry_.applyFontToAllText(
+        padLevelEntry ? lookAndFeel_.getPopupMenuFont().withHeight(14.0f)
+                      : juce::Font(numericEntry_.withDefaultMetrics(juce::FontOptions { 14.0f })));
+    const auto& entryPalette = lookAndFeel_.palette();
+    numericEntry_.setColour(juce::TextEditor::backgroundColourId,
+                            juce::Colour(padLevelEntry && processor_.projectState().ui.darkMode
+                                             ? entryPalette.panel : entryPalette.panelRaised));
+    if (padLevelEntry && processor_.projectState().ui.darkMode)
+        numericEntry_.setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
+    else
+        numericEntry_.removeColour(juce::CaretComponent::caretColourId);
+    numericEntry_.setTransform({});
+    if (padLevelEntry)
+    {
+        // Original 1280px capture: Level's entry sits above its label, not on
+        // the fader. Keep fractional placement at 960px without scaling the
+        // editor's font by the full panel scale.
+        const auto bounds = designRectFloat(getWidth(), getHeight(), 987.0f, 530.0f, 79.0f, 40.0f);
+        const auto snapped = bounds.toNearestInt();
+        numericEntry_.setBounds(snapped);
+        const auto scaleX = bounds.getWidth() / static_cast<float>(snapped.getWidth());
+        const auto scaleY = bounds.getHeight() / static_cast<float>(snapped.getHeight());
+        numericEntry_.setTransform(juce::AffineTransform::scale(scaleX, scaleY).translated(
+            bounds.getX() - scaleX * static_cast<float>(snapped.getX()),
+            bounds.getY() - scaleY * static_cast<float>(snapped.getY())));
+        numericEntry_.setJustification(juce::Justification::centred);
+    }
+    else
+    {
+        numericEntry_.setBounds(std::clamp(centre.x - 48, 0, std::max(0, getWidth() - 96)),
+                                std::clamp(centre.y - 13, 0, std::max(0, getHeight() - 26)), 96, 26);
+        numericEntry_.setJustification(juce::Justification::centredLeft);
+    }
     numericEntry_.setVisible(true);
     numericEntry_.toFront(true);
     numericEntry_.grabKeyboardFocus();
@@ -3953,7 +4192,15 @@ void BeatScholarLinuxEditor::configureModuleControls()
     auto& state = processor_.projectState();
     lookAndFeel_.setDarkMode(state.ui.darkMode);
     numericEntry_.setColour(juce::TextEditor::backgroundColourId,
-                            juce::Colour(lookAndFeel_.palette().panelRaised));
+                            juce::Colour(state.ui.darkMode && numericEntryControl_ != nullptr
+                                             && numericEntryControl_->getComponentID() == "sound.5"
+                                             ? lookAndFeel_.palette().panel
+                                             : lookAndFeel_.palette().panelRaised));
+    if (state.ui.darkMode && numericEntryControl_ != nullptr
+        && numericEntryControl_->getComponentID() == "sound.5")
+        numericEntry_.setColour(juce::CaretComponent::caretColourId, juce::Colours::white);
+    else
+        numericEntry_.removeColour(juce::CaretComponent::caretColourId);
     state.ui.selectedPad = std::min(state.ui.selectedPad, bsl::padCount - 1);
     const auto& pad = state.kit.pads[state.ui.selectedPad];
     const bool randomizerVisible = module_ == Module::randomizer;
@@ -4030,7 +4277,17 @@ void BeatScholarLinuxEditor::configureModuleControls()
         soundControls_[index].setTextValueSuffix(suffixes[index]);
         soundControls_[index].textFromValueFunction = nullptr;
         soundControls_[index].valueFromTextFunction = nullptr;
-        if (randomizerVisible && (index == 0 || index == 2 || index == 3))
+        if (!randomizerVisible && index == 5)
+        {
+            soundControls_[index].textFromValueFunction = [](double gain) {
+                return juce::String(juce::Decibels::gainToDecibels(gain, -100.0), 2) + " dB";
+            };
+            soundControls_[index].valueFromTextFunction = [](const juce::String& text) {
+                const auto db = std::clamp(text.getFloatValue(), -100.0f, 6.0f);
+                return static_cast<double>(juce::Decibels::decibelsToGain(db, -100.0f));
+            };
+        }
+        else if (randomizerVisible && (index == 0 || index == 2 || index == 3))
         {
             const double scale = index == 0 ? 100.0 : 127.0;
             soundControls_[index].textFromValueFunction = [scale](double value) {
@@ -4205,6 +4462,9 @@ void BeatScholarLinuxEditor::configureModuleControls()
     randomizerNext_.setVisible(module_ == Module::randomizer);
     resized();
     updatingControls_ = false;
+    // Palette and pad properties are read by the look-and-feel, outside JUCE's setters.
+    for (auto* child : getChildren())
+        child->repaint();
     repaint();
 }
 
@@ -5155,12 +5415,31 @@ void BeatScholarLinuxEditor::showPresetMenu()
     menu.addSubMenu("MIDI Display", midiDisplay);
     menu.addItem(20, "Dark Mode", true, ui.darkMode);
     menu.addSubMenu("Enable", enable);
+    juce::PopupMenu userData;
+    userData.addItem(30, "Import");
+    menu.addSubMenu("User Data", userData);
     menu.setLookAndFeel(&lookAndFeel_);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(preset_),
                        [safe = juce::Component::SafePointer<BeatScholarLinuxEditor>(this),
                         entries = std::move(entries), userPresets, factoryPresets](int result) {
         if (safe == nullptr || result == 0)
             return;
+        if (result == 30)
+        {
+            safe->chooser_ = std::make_unique<juce::FileChooser>("Save Beat Scholar Data",
+                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+            safe->chooser_->launchAsync(juce::FileBrowserComponent::openMode
+                                           | juce::FileBrowserComponent::canSelectDirectories,
+                [safe](const juce::FileChooser& chooser) {
+                    if (safe == nullptr || !chooser.getResult().isDirectory()) return;
+                    const auto result = bsl::importUserData(chooser.getResult(), dataRoot());
+                    safe->status_.setText("Imported " + juce::String(result.copied)
+                        + " files; " + juce::String(result.failed) + " failed; "
+                        + juce::String(result.skippedDirectories) + " folders skipped",
+                        juce::dontSendNotification);
+                });
+            return;
+        }
         if (result == 7)
         {
             safe->showOpenSourceLicenses();
@@ -5220,16 +5499,14 @@ void BeatScholarLinuxEditor::showPresetMenu()
         {
             auto& channel = safe->processor_.projectState().global.midiChannel;
             if (channel == result - 100) return;
-            safe->processor_.projectEditor().checkpoint();
+            // Original MIDI Channel changes do not add a musical undo step.
             channel = result - 100;
             safe->processor_.markProjectDirty();
             return;
         }
         if (result >= 20 && result <= 26)
         {
-            // MIDI display preferences do not create musical undo steps.
-            if (result == 20)
-                safe->processor_.projectEditor().checkpoint();
+            // Display preferences do not create musical undo steps.
             auto& ui = safe->processor_.projectState().ui;
             if (result == 20) ui.darkMode = !ui.darkMode;
             if (result == 21) ui.middleCOctave = ui.middleCOctave == 4 ? 3 : 4;
@@ -5242,7 +5519,7 @@ void BeatScholarLinuxEditor::showPresetMenu()
         }
         if (result >= 10 && result <= 13)
         {
-            safe->processor_.projectEditor().checkpoint();
+            // Original module Enable changes do not add an undo step.
             auto& mutableGlobal = safe->processor_.projectState().global;
             if (result == 10)
                 mutableGlobal.sequencerEnabled = !mutableGlobal.sequencerEnabled;
@@ -5349,7 +5626,7 @@ bool BeatScholarLinuxEditor::keyPressed(const juce::KeyPress& key)
         // The standalone wrapper observes the editor bounds and resizes its
         // content and frame. Direct peer writes race that propagation and can
         // feed a transient frame offset back into the editor's default size.
-        setSize(1280, 720);
+        setSize(960, 540);
         return true;
     }
     if (key.getKeyCode() == juce::KeyPress::F1Key)

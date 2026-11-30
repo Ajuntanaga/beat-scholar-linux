@@ -46,6 +46,8 @@ struct PadPlaybackSettings
     float outputTrim = 1.0f;
     float layerInputGain = 1.0f;
     float pan = 0.0f;
+    // Preserve imported normalized precision while the bipolar value is unchanged.
+    float importedPanNormalized = -1.0f;
     float attackSeconds = 0.0f;
     float decaySeconds = 1.0f;
     float sustainLevel = 1.0f;
@@ -156,6 +158,9 @@ private:
     struct Voice
     {
         std::array<double, 2> positions {};
+        std::size_t pendingLayerPairs = 1;
+        float retainedInputLevel = 1.0f;
+        float retainedInputStep = 0.0f;
         std::size_t pad = padCount;
         std::uint64_t noteOnOrder = 0;
         bool keyDown = true;
@@ -203,6 +208,7 @@ private:
     void startVoice(std::uint8_t midiNote, float velocity, std::size_t gateFrames,
                     bool followsNoteOff, std::uint8_t midiChannel, bool sequencerOwned, std::size_t sequencerLane = 0) noexcept;
     Voice& findVoiceToStart(std::size_t pad) noexcept;
+    void renderPads(AudioBlock& output, std::size_t start, std::size_t end) noexcept;
     void renderPreparedRange(AudioBlock& output, std::size_t start, std::size_t end) noexcept;
     void clearMasterState() noexcept;
 
@@ -219,6 +225,7 @@ private:
     bool auxEnabled_ = true;
     bool masterEnabled_ = true;
     AmbienceProcessor* ambience_ = nullptr;
+    std::array<std::vector<float>, padCount * 2> padDry_;
     std::array<std::vector<float>, 4> ambienceSends_;
     AuxDistortion distortion_;
     std::array<std::vector<float>, 2> distortionSends_;

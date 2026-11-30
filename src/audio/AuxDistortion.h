@@ -11,7 +11,7 @@ class AuxDistortion
 public:
     AuxDistortion();
     ~AuxDistortion();
-    void prepare(double sampleRate);
+    void prepare(double sampleRate, std::size_t maximumBlockSize = 512);
     void setResponse(std::array<std::vector<float>, 2> response);
     void reset() noexcept;
     // Called once per host callback, never at note/event subrange boundaries.
@@ -30,5 +30,6 @@ private:
     std::array<std::vector<float>, 2> response_;
     std::size_t gainFrames_ = 0, rampLength_ = 1;
     float inputGain_ = 0, gainStep_ = 0;
+    bool prepared_ = false, settleInputGainAfterResponse_ = false;
 };
 } // namespace bsl

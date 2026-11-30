@@ -2,6 +2,7 @@
   "commit": "555facfb2a18c72c3c0380f0d9c0f060453a9058",
   "files": {
     "fonts/ttf/Montserrat-SemiBold.ttf": "b4e1563393d73fdff491a869441245aef31add2ec03d9c97a6dae4de07c52fd0",
-    "OFL.txt": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e"
+    "OFL.txt": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e",
+    "fonts/ttf/Montserrat-Regular.ttf": "3e8abe50c44c82e2242e97d1ec8c0d385c4890cdc50447bcdb8605c81a38cfb2"
   }
 }

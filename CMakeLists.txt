@@ -61,6 +61,10 @@ if(BSL_BUILD_TESTS)
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_migrate_factory_content.py)
     add_test(NAME beat_scholar_effect_parity_unit_tests
              COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_measure_effect_parity.py)
+    add_test(NAME beat_scholar_modal_parity_verdict_tests
+             COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p test_modal_effect_parity_verdict.py)
+    set_tests_properties(beat_scholar_modal_parity_verdict_tests
+                         PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(beat_scholar_factory_migration_tests
                          PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(beat_scholar_effect_parity_unit_tests
@@ -79,7 +83,7 @@ if(BSL_BUILD_PLUGIN)
     juce_add_binary_data(BeatScholarFonts
         HEADER_NAME BeatScholarFonts.h
         NAMESPACE BeatScholarFonts
-        SOURCES assets/fonts/Montserrat-SemiBold.ttf
+        SOURCES assets/fonts/Montserrat-SemiBold.ttf assets/fonts/Montserrat-Regular.ttf
     )
     set_target_properties(BeatScholarFonts PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -122,6 +126,7 @@ if(BSL_BUILD_PLUGIN)
     target_link_libraries(BeatScholarLinux PRIVATE
         BeatScholarFonts
         BeatScholarNotices
+        bsl_fft
         beat_scholar_core
         juce::juce_audio_utils
         juce::juce_cryptography
@@ -185,8 +190,10 @@ if(BSL_BUILD_PLUGIN)
                     $<TARGET_FILE:beat_scholar_editor_tests>
                     ${CMAKE_BINARY_DIR}/editor-regression)
         else()
-            add_test(NAME beat_scholar_editor_tests COMMAND beat_scholar_editor_tests
-                ${CMAKE_BINARY_DIR}/editor-regression)
+            message(WARNING "xvfb-run unavailable: editor tests disabled to protect the live desktop")
+            add_test(NAME beat_scholar_editor_tests
+                COMMAND ${CMAKE_COMMAND} -E echo "Editor tests require xvfb-run")
+            set_tests_properties(beat_scholar_editor_tests PROPERTIES DISABLED TRUE)
         endif()
         add_executable(beat_scholar_state_tests
             tests/state_tests.cpp
@@ -246,6 +253,10 @@ if(BSL_BUILD_PLUGIN)
     )
 
     if(BSL_BUILD_TESTS)
+        add_test(NAME beat_scholar_host_audio_validation
+            COMMAND actual_vst3_host --self-test-audio-validation)
+        add_test(NAME beat_scholar_host_tempo_timeline
+            COMMAND actual_vst3_host --self-test-tempo-timeline)
         add_test(NAME beat_scholar_actual_vst3_smoke
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/measure_effect_parity.py

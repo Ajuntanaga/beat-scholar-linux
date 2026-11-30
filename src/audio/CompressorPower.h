@@ -169,14 +169,14 @@ inline constexpr std::array<double, 64> compressorExp {
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((optimize("fp-contract=off")))
 #endif
-inline float compressorPower(float base, float exponent) noexcept
+inline float parameterPower(float base, float exponent) noexcept
 {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
-    // The compressor calls this only above threshold, with negative exponents.
-    if (!std::isfinite(base) || base < 1.0f || !std::isfinite(exponent)
-        || exponent < -1.0f || exponent > 0.0f)
+    // Bounded positive-base domain shared by the compressor and Drive taper.
+    if (!std::isfinite(base) || base <= 0.0f || !std::isfinite(exponent)
+        || exponent < -2.0f || exponent > 2.0f)
         return static_cast<float>(std::pow(static_cast<double>(base), exponent));
     if (base == 1.0f || exponent == 0.0f)
         return 1.0f;
@@ -184,7 +184,7 @@ inline float compressorPower(float base, float exponent) noexcept
     constexpr double ln2 = 0x1.62e42fefa39efp-1;
     double logarithm;
     const double x = base;
-    if (base < 1.0625f)
+    if (base > 0.9375f && base < 1.0625f)
     {
         const double d = x - 1.0;
         const double q = d / (d + 2.0);
@@ -214,5 +214,14 @@ inline float compressorPower(float base, float exponent) noexcept
     const double correction = r + (r * r) * (r * (1.0 / 6.0) + 0.5);
     const double table = compressorExp[static_cast<unsigned>(n) & 63u];
     return static_cast<float>(std::ldexp(table * correction + table, n >> 6));
+}
+
+inline float compressorPower(float base, float exponent) noexcept
+{
+    // Preserve the compressor's existing domain and fallback behavior.
+    if (!std::isfinite(base) || base < 1.0f || !std::isfinite(exponent)
+        || exponent < -1.0f || exponent > 0.0f)
+        return static_cast<float>(std::pow(static_cast<double>(base), exponent));
+    return parameterPower(base, exponent);
 }
 } // namespace bsl::detail

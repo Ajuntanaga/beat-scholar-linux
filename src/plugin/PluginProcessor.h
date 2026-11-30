@@ -163,6 +163,10 @@ private:
     bsl::PatternId lastPublishedActivePattern_ = 0;
     std::atomic<std::int64_t> fallbackSamplePosition_ { 0 };
     double fallbackQuarterNotePosition_ = 0.0; // Audio-thread owned.
+    double fallbackTempoOrigin_ = 0.0;
+    double fallbackTempo_ = 0.0;
+    double fallbackClockRate_ = 0.0;
+    std::int64_t fallbackTempoFrames_ = 0;
     std::atomic<bool> standalonePlaying_ { true };
     std::atomic<bool> transportPlaying_ { false };
     std::atomic<double> effectiveBpm_ { 120.0 };

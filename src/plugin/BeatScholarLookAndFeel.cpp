@@ -1,4 +1,5 @@
 #include "plugin/BeatScholarLookAndFeel.h"
+#include "plugin/DataPaths.h"
 #include "BeatScholarFonts.h"
 
 #include <algorithm>
@@ -23,6 +24,13 @@ juce::Font font(float height, bool heavy)
     return juce::Font(juce::FontOptions("Lato", heavy ? "Heavy" : "Regular", height));
 }
 
+juce::Font BeatScholarLookAndFeel::getBarMeterFont()
+{
+    static const auto typeface = juce::Typeface::createSystemTypefaceFor(
+        BeatScholarFonts::MontserratRegular_ttf, BeatScholarFonts::MontserratRegular_ttfSize);
+    return juce::Font(juce::FontOptions(typeface).withHeight(21.0f));
+}
+
 void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad,
                          juce::Colour tint, float stroke, bool kitTile)
 {
@@ -43,39 +51,38 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
         if (pad == 1)
         {
             const auto shell = juce::Rectangle<float>(point(469.5f,628.5f),point(502.5f,640.0f));
-            g.drawRoundedRectangle(shell,0.6f*unit,0.75f*unit);
+            g.drawRoundedRectangle(shell,1.3f*unit,0.75f*unit);
             line(469.5f,630.0f,502.5f,630.0f,0.55f);
             line(469.5f,638.5f,502.5f,638.5f,0.55f);
-            for (const float x : {473.0f,482.0f,490.5f,499.5f})
+            for (const float x : {473.3f,481.9f,490.65f,499.25f})
             {
                 line(x,630.0f,x,638.5f,0.55f);
                 line(x,633.0f,x,636.0f,1.15f);
             }
             line(482.5f,625.0f,505.5f,617.5f,1.05f);
-            line(474.0f,620.0f,478.5f,622.5f,0.65f);
-            line(478.5f,614.5f,480.0f,618.8f,0.65f);
-            line(484.8f,615.5f,484.0f,620.0f,0.65f);
+            line(474.0f,620.0f,478.5f,622.5f,0.45f);
+            line(478.5f,614.5f,480.0f,618.8f,0.48f);
+            line(484.8f,615.5f,484.0f,620.0f,0.49f);
             return;
         }
-        const auto shell = juce::Rectangle<float>(point(469.5f,636.5f),point(505.5f,649.5f));
-        g.drawRoundedRectangle(shell,0.6f*unit,0.75f*unit);
+        const auto shell = juce::Rectangle<float>(point(469.5f,636.5f),point(505.5f,649.75f));
+        g.drawRoundedRectangle(shell,1.3f*unit,0.75f*unit);
         line(469.5f,638.5f,505.5f,638.5f,0.55f);
         line(469.5f,648.5f,505.5f,648.5f,0.55f);
-        for (const float x : {473.5f,482.5f,492.0f,501.5f})
-        {
-            line(x,638.5f,x,648.5f,0.55f);
-            line(x,641.5f,x,645.5f,1.2f);
-        }
+        for (const float x : {473.5f,482.5f,492.5f,501.5f})
+            line(x,638.5f,x,648.5f,0.51f);
+        for (const float x : {473.25f,482.75f,492.25f,501.75f})
+            line(x,641.8f,x,645.2f,1.6f);
         line(473.8f,632.7f,502.0f,632.3f,0.9f);
         const auto arc = [&g, &point, unit](float y, float rx, float ry) {
-            const auto centre = point(487.0f,y);
+            const auto centre = point(487.5f,y);
             juce::Path wave;
             wave.addCentredArc(centre.x,centre.y,rx*unit,ry*unit,0,
                 -juce::MathConstants<float>::pi*0.25f,
                  juce::MathConstants<float>::pi*0.25f,true);
             g.strokePath(wave,juce::PathStrokeType(0.85f*unit));
         };
-        arc(628.0f,12.7f,9.5f);
+        arc(628.0f,12.0f,9.5f);
         arc(629.3f,8.7f,7.0f);
         arc(630.0f,4.7f,4.5f);
         return;
@@ -94,19 +101,19 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
         hand.lineTo(point(492.8f,623.9f));
         hand.quadraticTo(point(494.7f,622.8f),point(495.0f,625.2f));
         hand.quadraticTo(point(495.3f,626.0f),point(494.7f,626.9f));
-        hand.lineTo(point(485.7f,634.0f));
+        hand.lineTo(point(486.7f,634.0f));
         hand.lineTo(point(496.5f,626.0f));
         hand.quadraticTo(point(498.8f,625.8f),point(498.5f,628.8f));
-        hand.lineTo(point(488.8f,636.3f));
+        hand.lineTo(point(490.0f,636.3f));
         hand.lineTo(point(498.0f,630.0f));
         hand.quadraticTo(point(499.0f,629.9f),point(499.0f,632.0f));
         hand.lineTo(point(491.0f,640.0f));
         hand.lineTo(point(496.0f,637.0f));
         hand.quadraticTo(point(497.6f,636.9f),point(497.6f,638.5f));
         hand.lineTo(point(489.3f,648.3f));
-        hand.cubicTo(point(484.0f,653.7f),point(479.0f,653.5f),point(474.7f,648.5f));
-        hand.cubicTo(point(471.5f,645.0f),point(472.0f,641.0f),point(473.2f,637.5f));
-        hand.lineTo(point(478.4f,629.0f));
+        hand.cubicTo(point(483.0f,653.7f),point(478.0f,653.5f),point(474.7f,648.5f));
+        hand.cubicTo(point(472.5f,645.0f),point(473.0f,641.0f),point(474.2f,637.5f));
+        hand.lineTo(point(479.2f,629.0f));
         hand.quadraticTo(point(479.3f,627.3f),point(481.6f,628.4f));
         hand.quadraticTo(point(483.7f,629.5f),point(482.0f,632.5f));
         hand.lineTo(point(480.5f,635.5f));
@@ -114,7 +121,7 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
                      juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
         juce::Path rearHand;
         rearHand.startNewSubPath(point(474.0f,647.0f));
-        rearHand.cubicTo(point(469.0f,645.7f),point(469.5f,640.0f),point(471.0f,635.0f));
+        rearHand.cubicTo(point(470.0f,645.7f),point(470.5f,640.0f),point(472.0f,635.0f));
         rearHand.lineTo(point(477.6f,626.0f));
         rearHand.quadraticTo(point(479.4f,624.7f),point(480.0f,626.8f));
         rearHand.lineTo(point(480.5f,628.4f));
@@ -231,10 +238,10 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
             disc.closeSubPath();
             g.fillPath(disc);
             disc.clear();
-            disc.startNewSubPath(point(469.0f,634.8f));
-            disc.lineTo(point(506.8f,633.2f));
-            disc.cubicTo(point(501.0f,636.0f),point(494.0f,637.0f),point(488.5f,637.0f));
-            disc.cubicTo(point(482.5f,637.0f),point(475.0f,636.0f),point(469.0f,634.8f));
+            disc.startNewSubPath(point(469.0f,635.8f));
+            disc.lineTo(point(506.8f,634.2f));
+            disc.cubicTo(point(501.0f,636.5f),point(494.0f,637.5f),point(488.5f,637.5f));
+            disc.cubicTo(point(482.5f,637.5f),point(475.0f,636.5f),point(469.0f,635.8f));
             disc.closeSubPath();
             g.fillPath(disc);
             line(488.5f,621.3f,488.5f,651.6f,0.65f);
@@ -284,7 +291,10 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
         {
             polygon({ {468.0f,627.2f}, {485.5f,627.2f}, {488.5f,626.8f},
                       {491.3f,627.8f}, {508.0f,635.9f} });
-            line(488.5f,619.5f,488.5f,649.5f,0.9f);
+            // The reference stand keeps its thin coverage at 960 and 1280;
+            // scaling the old 0.9px stroke made the larger view too bright.
+            g.drawLine({ point(488.5f,619.5f), point(488.5f,649.5f) },
+                       std::max(0.6f, 0.6f * unit));
             g.fillEllipse(juce::Rectangle<float>(2.3f*unit,2.3f*unit)
                               .withCentre(point(488.5f,624.7f)));
         }
@@ -307,7 +317,8 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
                                         float angle, bool selected, bool rack) {
             const auto shell = box(x,y,w,h);
             const float rimHeight = (rack ? 6.2f : 2.4f) * unit;
-            const auto head = shell.withHeight(rimHeight);
+            const auto head = shell.withHeight(rimHeight)
+                .withTrimmedTop(selected && rack ? 0.8f * unit : 0.0f);
             juce::Graphics::ScopedSaveState saved(g);
             g.addTransform(juce::AffineTransform::rotation(angle,
                 shell.getCentreX(),shell.getCentreY()));
@@ -349,7 +360,10 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
         g.setColour(tint.withAlpha(0.50f));
         line(481,626.5f,485.7f,626.5f);
         line(483.5f,626.5f,483.5f,632.5f);
-        g.drawEllipse(box(472.2f,632.3f,18.5f,18.5f),0.85f*unit);
+        juce::Path bassOutline;
+        bassOutline.addPolygon(box(pad == 9 ? 472.4f : 472.2f,632.3f,18.5f,18.5f).getCentre(),
+                               10, 9.25f * unit);
+        g.strokePath(bassOutline, juce::PathStrokeType(0.85f * unit));
         line(473.6f,646.7f,471.4f,650.5f);
         line(489.0f,646.7f,491.2f,650.5f);
         g.setColour(tint);
@@ -357,8 +371,9 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
         tom(483.7f,620.1f,14.0f,11.0f,-0.12f,pad==10,true);
         tom(493.7f,633.5f,15.0f,12.8f,0,pad==11,false);
         g.setColour(tint);
-        line(494.5f,645.7f,494.5f,650.0f);
-        line(508,645.7f,508,650.0f);
+        const float floorLegBottom = pad == 11 ? 648.0f : 650.0f;
+        line(494.5f,645.7f,494.5f,floorLegBottom);
+        line(508,645.7f,508,floorLegBottom);
         line(498.5f,646.2f,498.5f,648.0f);
         return;
     }
@@ -621,8 +636,11 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
             };
             const auto tom = [&g, stroke, kitTile, &box](float x, float y, float w, float h,
                                                bool selected, float kitRimRatio = 0.50f,
-                                               bool clearHeadRim = true) {
+                                               bool clearHeadRim = true, float tilt = 0.0f) {
                 const auto shell = box(x, y, w, h);
+                juce::Graphics::ScopedSaveState saved(g);
+                g.addTransform(juce::AffineTransform::rotation(tilt,
+                    shell.getCentreX(), shell.getCentreY()));
                 const float rimHeight = shell.getHeight() * (kitTile ? kitRimRatio : 0.32f);
                 juce::Path body;
                 body.startNewSubPath(shell.getX(), shell.getY() + rimHeight * 0.5f);
@@ -669,14 +687,25 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
                     g.drawEllipse(shell.withHeight(rimHeight), stroke * 0.65f);
                 }
             };
-            tom(0.02f, 0.08f, 0.32f, 0.30f, pad == 9);
-            tom(0.40f, 0.08f, 0.32f, 0.30f, pad == 10);
+            tom(0.02f, 0.08f, 0.32f, 0.30f, pad == 9, 0.50f, true, kitTile ? 0.16f : 0.0f);
+            tom(0.40f, 0.08f, 0.32f, 0.30f, pad == 10, 0.50f, true, kitTile ? -0.12f : 0.0f);
             if (kitTile)
             {
                 g.setColour(tint.withMultipliedAlpha(0.38f));
-                g.drawEllipse(box(0.16f, 0.44f, 0.44f, 0.50f), stroke * 0.65f);
+                const auto bass = box(0.16f, 0.44f, 0.44f, 0.50f);
+                juce::Path outline;
+                outline.addPolygon({ 0.0f, 0.0f }, 10, 1.0f);
+                outline.applyTransform(juce::AffineTransform::scale(bass.getWidth() * 0.5f,
+                    bass.getHeight() * 0.5f).translated(bass.getCentreX(), bass.getCentreY()));
+                g.strokePath(outline, juce::PathStrokeType(stroke * 0.65f));
+                const auto mount = box(0.35f, 0.40f, 0.13f, 0.09f);
+                g.drawLine(mount.getX(), mount.getY(), mount.getRight(), mount.getY(), stroke * 0.55f);
+                g.drawLine(mount.getCentreX(), mount.getY(), mount.getCentreX(), mount.getBottom(), stroke * 0.55f);
                 g.setColour(tint);
-                tom(0.634f, 0.465f, 0.363f, 0.43f, pad == 11, 0.45f, false);
+                tom(0.634f, 0.465f, 0.363f, 0.43f, pad == 11, 0.18f, false);
+                const auto legs = box(0.66f, 0.83f, 0.31f, 0.14f);
+                g.drawLine(legs.getX(), legs.getY(), legs.getX(), legs.getBottom(), stroke * 0.55f);
+                g.drawLine(legs.getRight(), legs.getY(), legs.getRight(), legs.getBottom(), stroke * 0.55f);
             }
             else
             {
@@ -708,17 +737,40 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
                                             icon.getHeight()*(side < 0 ? -0.0075f : 0.0075f));
                 juce::Path upper, handle;
                 upper.addEllipse(head);
-                // Clip the two halves separately so the stripe stays transparent.
+                // The large heads have a curved, transparent seam around the
+                // shell; the small kit drawing keeps its straight stripe.
+                juce::Path upperClip, lowerClip;
+                if (!kitTile)
+                {
+                    upperClip.startNewSubPath(head.getTopLeft());
+                    upperClip.lineTo(head.getTopRight());
+                    upperClip.lineTo(head.getRight(), head.getY() + head.getHeight() * 0.35f);
+                    upperClip.quadraticTo(head.getCentreX(), head.getY() + head.getHeight() * 0.70f,
+                                          head.getX(), head.getY() + head.getHeight() * 0.35f);
+                    upperClip.closeSubPath();
+                    lowerClip.startNewSubPath(head.getX(), head.getY() + head.getHeight() * 0.52f);
+                    lowerClip.quadraticTo(head.getCentreX(), head.getY() + head.getHeight() * 0.87f,
+                                          head.getRight(), head.getY() + head.getHeight() * 0.52f);
+                    lowerClip.lineTo(head.getBottomRight());
+                    lowerClip.lineTo(head.getBottomLeft());
+                    lowerClip.closeSubPath();
+                }
                 {
                     juce::Graphics::ScopedSaveState saved(g);
                     g.addTransform(rotation);
-                    g.reduceClipRegion(head.withHeight(head.getHeight() * (kitTile ? 0.47f : 0.55f)).toNearestInt());
+                    if (kitTile)
+                        g.reduceClipRegion(head.withHeight(head.getHeight() * 0.47f).toNearestInt());
+                    else
+                        g.reduceClipRegion(upperClip);
                     g.fillPath(upper);
                 }
                 {
                     juce::Graphics::ScopedSaveState saved(g);
                     g.addTransform(rotation);
-                    g.reduceClipRegion(head.withTrimmedTop(head.getHeight() * (kitTile ? 0.57f : 0.66f)).toNearestInt());
+                    if (kitTile)
+                        g.reduceClipRegion(head.withTrimmedTop(head.getHeight() * 0.57f).toNearestInt());
+                    else
+                        g.reduceClipRegion(lowerClip);
                     g.fillPath(upper);
                 }
                 handle.addRoundedRectangle(centre.x - icon.getWidth() * 0.026f,
@@ -740,7 +792,13 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
             juce::Path triangle;
             const float baseline = kitTile ? 0.85f : 0.838f;
             triangle.startNewSubPath(point(0.81f, baseline));
-            triangle.lineTo(point(0.12f, baseline));
+            if (kitTile)
+                triangle.lineTo(point(0.12f, baseline));
+            else
+            {
+                triangle.lineTo(point(0.17f, baseline));
+                triangle.quadraticTo(point(0.08f, baseline), point(0.12f, 0.78f));
+            }
             triangle.lineTo(point(0.51f, 0.17f));
             triangle.lineTo(point(kitTile ? 0.87f : 0.85f, kitTile ? 0.77f : 0.74f));
             g.strokePath(triangle, juce::PathStrokeType(stroke * 0.85f,
@@ -748,10 +806,11 @@ void drawInstrumentGlyph(juce::Graphics& g, juce::Rectangle<float> icon, int pad
             g.drawEllipse(juce::Rectangle<float>(width * 0.08f, width * 0.08f)
                               .withCentre(point(0.51f, 0.12f)), stroke * 0.55f);
             g.setColour(tint.withMultipliedAlpha(0.6f));
-            const auto beaterHead = point(kitTile ? 0.55f : 0.52f, 0.55f);
-            g.drawLine({ beaterHead, point(0.94f, 0.27f) }, stroke * 0.65f);
+            const auto beaterHead = point(kitTile ? 0.55f : 0.52f, kitTile ? 0.55f : 0.53f);
+            g.drawLine({ beaterHead, point(0.94f, kitTile ? 0.27f : 0.245f) }, stroke * 0.65f);
             g.setColour(tint);
-            g.fillEllipse(juce::Rectangle<float>(width * 0.09f, width * 0.09f)
+            const float beaterSize = width * (kitTile ? 0.09f : 0.08f);
+            g.fillEllipse(juce::Rectangle<float>(beaterSize, beaterSize)
                               .withCentre(beaterHead));
             break;
         }
@@ -807,6 +866,21 @@ BeatScholarLookAndFeel::BeatScholarLookAndFeel(bool factorySampleMenu)
     : factorySampleMenu_(factorySampleMenu)
 {
     setDarkMode(false);
+    if (!factorySampleMenu_)
+    {
+        const auto file = bsl::dataRoot().getChildFile("Private/ModalicsWordmark.svg");
+        if (file.existsAsFile() && file.getSize() <= 256 * 1024)
+            if (const auto svg = juce::XmlDocument::parse(file))
+                privateAboutArtwork_ = juce::Drawable::createFromSVG(*svg);
+        for (std::size_t pad = 0; pad < privateDrumArtwork_.size(); ++pad)
+        {
+            const auto artwork = bsl::dataRoot().getChildFile("Private/Drums/pad-"
+                + juce::String(static_cast<int>(pad)).paddedLeft('0', 2) + ".svg");
+            if (artwork.existsAsFile() && artwork.getSize() <= 256 * 1024)
+                if (const auto svg = juce::XmlDocument::parse(artwork))
+                    privateDrumArtwork_[pad] = juce::Drawable::createFromSVG(*svg);
+        }
+    }
 }
 
 void BeatScholarLookAndFeel::setDarkMode(bool enabled)
@@ -820,7 +894,7 @@ void BeatScholarLookAndFeel::setDarkMode(bool enabled)
         palette_.patternCanvas = 0xff0f0f0f;
         palette_.barHeaderDivider = 0xff303030;
         palette_.panelRaised = 0xff232323;
-        palette_.laneControlIdle = 0xff141414;
+        palette_.laneControlIdle = 0xff0e0e0e;
         palette_.arrangementCard = 0xff232323;
         palette_.verticalScrollGutter = palette_.panel;
         palette_.horizontalScrollThumb = 0xff3c3c3c;
@@ -830,17 +904,17 @@ void BeatScholarLookAndFeel::setDarkMode(bool enabled)
         palette_.lowerBodyCentre = palette_.panel;
         palette_.lowerBodyEdge = palette_.panel;
         palette_.lowerBodyFrame = palette_.lowerBorder;
-        palette_.gridBandCentre = palette_.header;
-        palette_.gridBandEdge = palette_.header;
-        palette_.grid = 0xff191919;
+        palette_.gridBandCentre = palette_.background;
+        palette_.gridBandEdge = palette_.background;
+        palette_.grid = 0xff161616;
         palette_.border = 0xff3c3c3c;
-        palette_.emptyBeatOutline = 0xff3c3c3c;
+        palette_.emptyBeatOutline = 0xff6f6f6f;
         palette_.populatedBeatOutline = palette_.text;
         palette_.borderBright = 0xff747474;
         palette_.zoomRail = palette_.borderBright;
         palette_.zoomThumb = palette_.text;
-        palette_.laneControlBorder = palette_.borderBright;
-        palette_.laneControlText = palette_.text;
+        palette_.laneControlBorder = 0xff4d4d4d;
+        palette_.laneControlText = 0xff8c8c8c;
     }
     setColour(juce::PopupMenu::backgroundColourId,
               juce::Colour(darkMode_ ? palette_.panelRaised : 0xff282858U));
@@ -976,11 +1050,12 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
     }
     if (id.startsWith("pad."))
     {
-        if (palette_.panel == colour::panel)
+        if (palette_.panel == colour::panel || darkMode_)
         {
             // Fitted to neutral pad interiors in the original 1.6.2 captures.
             // The shading restarts in each pad, independently of the module.
-            const juce::Colour centre(0xff181832), edge(0xff1e1e41);
+            const juce::Colour centre(darkMode_ ? 0xff0f0f0fU : 0xff181832U);
+            const juce::Colour edge(darkMode_ ? 0xff191919U : 0xff1e1e41U);
             juce::ColourGradient gradient(centre, 0.0f, 0.0f, edge, 1.0f, 0.0f, true);
             for (int step = 1; step < 16; ++step)
             {
@@ -1018,10 +1093,28 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
             g.setColour(button.findColour(juce::TextButton::buttonOnColourId).withAlpha(activity));
             g.fillRect(button.getLocalBounds().toFloat().reduced(1.0f));
         }
-        g.setColour(button.getToggleState() ? juce::Colour(palette_.text)
-                                             : juce::Colour(palette_.border));
-        g.drawRect(button.getLocalBounds().toFloat().reduced(0.75f),
-                   button.getToggleState() ? 2.0f : 1.0f);
+        // Selected frames have their own measured blue-white in each theme.
+        g.setColour(button.getToggleState() ? juce::Colour(darkMode_ ? 0xffd9dbe6U : 0xffd7dbf6U)
+                                             : juce::Colour(darkMode_ ? 0xff191919U : palette_.border));
+        auto frame = area.reduced(0.75f);
+        float frameStroke = button.getToggleState() ? 2.0f : 1.0f;
+        if (button.getToggleState())
+            if (const auto* editor = button.getParentComponent())
+            {
+                // The reference frame is pixel-snapped independently of the hit target.
+                const float scale = std::min(editor->getWidth() / 1280.0f,
+                                             editor->getHeight() / 720.0f);
+                const float offsetX = (editor->getWidth() - 1280.0f * scale) * 0.5f;
+                const float offsetY = (editor->getHeight() - 720.0f * scale) * 0.5f;
+                const int pad = id.fromFirstOccurrenceOf(".", false, false).getIntValue();
+                frame = { std::floor(offsetX + (8.0f + (pad % 8) * (148.0f / 3.0f)) * scale)
+                              - button.getX(),
+                          std::floor(offsetY + (568.0f + (1 - pad / 8) * 78.0f) * scale)
+                              - button.getY(),
+                          std::ceil(48.0f * scale), std::ceil(54.0f * scale) };
+                frameStroke = darkMode_ ? 2.0f : 2.0f * scale;
+            }
+        g.drawRect(frame, frameStroke);
         if (isMouseOver || isDown)
         {
             g.setColour(juce::Colour(palette_.text).withAlpha(isDown ? 0.16f : 0.08f));
@@ -1034,8 +1127,12 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
     {
         g.setColour(juce::Colour(palette_.patternCanvas));
         g.fillRect(area);
-        g.setColour(juce::Colour(palette_.emptyBeatOutline));
-        g.drawRect(area.reduced(0.5f), 1.0f);
+        // Paired original Init views keep this frame blue-grey in both themes.
+        g.setColour(juce::Colour(darkMode_ ? 0xff3f4048U : 0xff42435eU));
+        const auto* editor = button.getParentComponent();
+        const float scale = editor == nullptr ? 1.0f
+            : std::min(editor->getWidth() / 1280.0f, editor->getHeight() / 720.0f);
+        g.drawRect(area.reduced(0.5f), 1.5f * scale);
         if (isMouseOver || isDown)
         {
             g.setColour(juce::Colour(palette_.text).withAlpha(isDown ? 0.16f : 0.07f));
@@ -1070,7 +1167,8 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
 
     if (id == "sample.mono")
     {
-        g.setColour(juce::Colour(button.getToggleState() ? palette_.text : palette_.borderBright));
+        // Original MONO border brightens slightly when enabled, without turning white.
+        g.setColour(juce::Colour(button.getToggleState() ? 0xff9191abU : 0xff7e7e98U));
         g.drawRect(area.reduced(1.0f), std::max(1.0f, area.getHeight() / 26.0f));
         if (isMouseOver || isDown)
         {
@@ -1093,7 +1191,7 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
 
     if (id == "sample.layer")
     {
-        g.setColour(juce::Colour(palette_.panel));
+        g.setColour(juce::Colour(darkMode_ ? 0xff191919U : palette_.panel));
         g.fillRect(area);
         if (isMouseOver || isDown)
         {
@@ -1102,7 +1200,7 @@ void BeatScholarLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
         }
         // Saved Windows reference: factory arrow cells use the subdued card
         // fill (35,35,87), not the brighter shared control border.
-        g.setColour(juce::Colour(darkMode_ ? palette_.border : 0xff232357U));
+        g.setColour(juce::Colour(darkMode_ ? 0xff191919U : 0xff232357U));
         // Factory selectors use filled arrow cells, without an outer outline.
         const auto gutter = area.getHeight();
         g.fillRect(area.removeFromLeft(gutter));
@@ -1149,6 +1247,19 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     drawKeyboardFocus(g, button);
     const auto id = button.getComponentID();
     const auto area = button.getLocalBounds().toFloat();
+    if (id == "arrangement.add")
+    {
+        const auto* editor = button.getParentComponent();
+        const float scale = editor == nullptr ? 1.0f
+            : std::min(editor->getWidth() / 1280.0f, editor->getHeight() / 720.0f);
+        const auto centre = area.getCentre() + juce::Point<float>(0.5f, 2.0f) * scale;
+        const float side = 13.0f * scale;
+        const float stroke = 1.5f * scale;
+        g.setColour(juce::Colour(darkMode_ ? 0xff43445eU : 0xff44455fU));
+        g.fillRect(juce::Rectangle<float>(side, stroke).withCentre(centre));
+        g.fillRect(juce::Rectangle<float>(stroke, side).withCentre(centre));
+        return;
+    }
     if (id == "random.save.add-category")
     {
         g.setColour(juce::Colour(0xffe7e7f7));
@@ -1160,6 +1271,8 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     auto tint = button.isEnabled() || static_cast<bool>(button.getProperties()["randomizerModuleBody"])
                                   ? juce::Colour(palette_.text)
                                    : juce::Colour(palette_.textMuted).withAlpha(0.55f);
+    if (id == "sound.title" && button.isEnabled())
+        tint = juce::Colour(0xffd7dbf6U);
     if (id == "kit.map")
     {
         // Compact keyboard/MAP glyph in the original kit header; the hit
@@ -1198,6 +1311,33 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     if (id.startsWith("pad."))
     {
         const int pad = id.fromFirstOccurrenceOf("pad.", false, false).getIntValue();
+        // Ride and tom tiles share the selected sample panel's local artwork.
+        // Retain its transparent canvas; the pad background owns playback glow.
+        if (pad == 7 || (pad >= 9 && pad <= 11))
+            if (const auto* artwork = privateDrumArtwork(static_cast<std::size_t>(pad)))
+            {
+                const float scale = area.getHeight() / 58.0f;
+                const float width = (pad == 11 ? 47.0f : 49.0f) * scale;
+                const auto* svg = dynamic_cast<const juce::DrawableComposite*>(artwork);
+                const auto source = svg != nullptr ? svg->getContentArea() : artwork->getDrawableBounds();
+                if (!source.isEmpty())
+                {
+                    // The compact Ride drawing is wider and shallower than its
+                    // sample-panel counterpart. Preserve the SVG's empty margins.
+                    const auto canvas = pad == 7
+                        ? juce::Rectangle<float> { -0.65f * scale, 7.39f * scale,
+                                                    49.30f * scale, 42.57f * scale }
+                        : juce::Rectangle<float> {
+                            area.getCentreX() - width * 0.5f, (pad == 11 ? 3.0f : 2.0f) * scale,
+                            width, width * source.getHeight() / source.getWidth() };
+                    const bool mapping = bool(button.getProperties().getWithDefault("midiMapVisible", false));
+                    artwork->draw(g, mapping ? 0.15f : darkMode_ ? 0.90f : 1.0f,
+                        juce::RectanglePlacement(pad == 7 ? juce::RectanglePlacement::stretchToFit
+                                                          : juce::RectanglePlacement::centred)
+                            .getTransformToFit(source, canvas));
+                    return;
+                }
+            }
         auto icon = area.reduced(std::max(5.0f, area.getWidth() * 0.13f),
                                  std::max(6.0f, area.getHeight() * 0.14f));
         float stroke = std::max(1.0f, std::min(area.getWidth(), area.getHeight()) * 0.035f);
@@ -1443,15 +1583,61 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     if (id == "sample.mono")
     {
         const float diameter = area.getHeight() * 0.55f;
-        const auto left = juce::Rectangle<float>(diameter, diameter)
-            .withCentre({ area.getX() + diameter * 0.85f, area.getCentreY() });
-        const auto right = left.translated(diameter * 0.50f, 0.0f);
-        g.setColour(juce::Colour(button.getToggleState() ? palette_.accentBright : palette_.borderBright));
-        g.fillEllipse(left);
-        g.setColour(tint);
-        if (button.getToggleState()) g.fillEllipse(right);
-        g.drawEllipse(right, std::max(1.0f, diameter * 0.08f));
-        g.setFont(font(std::max(8.0f, area.getHeight() * 0.43f)));
+        const auto* editor = button.getParentComponent();
+        const float scale = editor == nullptr ? area.getHeight() / 18.0f
+            : std::min(editor->getWidth() / 1280.0f, editor->getHeight() / 720.0f);
+        // Preserve the artwork's fractional canvas independently of the rounded
+        // hit target. The original discs are larger and closer than half a diameter.
+        const float x = editor == nullptr ? 2.0f * scale
+            : (editor->getWidth() - 1280.0f * scale) * 0.5f
+                + 492.0f * scale - button.getX();
+        const float y = editor == nullptr ? 0.0f
+            : (editor->getHeight() - 720.0f * scale) * 0.5f
+                + 532.0f * scale - button.getY();
+        const float unit = (52.0f / 3.0f) * scale / 103.0f;
+        const auto transform = juce::AffineTransform::scale(unit).translated(x, y);
+        const auto left = juce::Rectangle<float>(11.0f, 17.0f, 70.0f, 70.0f)
+                              .transformedBy(transform);
+        const auto right = juce::Rectangle<float>(43.5f, 17.5f, 69.0f, 69.0f)
+                               .transformedBy(transform);
+        const bool active = button.getToggleState();
+        if (active)
+        {
+            g.setColour(juce::Colour(0xffd7dbf6U));
+            g.fillEllipse(right);
+            g.setColour(juce::Colours::black);
+            g.drawEllipse(right, unit);
+            // An intersecting pair of equal circles cuts the lens from the blue
+            // disc; simply painting one disc over the other leaves the wrong seam.
+            juce::Path front;
+            front.setUsingNonZeroWinding(false);
+            front.addEllipse(11.0f, 17.0f, 70.0f, 70.0f);
+            const float pi = juce::MathConstants<float>::pi;
+            front.addCentredArc(44.0f, 52.3174f, 35.0f, 35.0f, 0.0f,
+                               pi / 6.0f, pi * 5.0f / 6.0f, true);
+            front.addCentredArc(79.0f, 52.3174f, 35.0f, 35.0f, 0.0f,
+                               pi * 7.0f / 6.0f, pi * 11.0f / 6.0f);
+            front.closeSubPath();
+            front.applyTransform(transform);
+            g.setColour(juce::Colour(0xff6b78cfU));
+            g.fillPath(front);
+            juce::Graphics::ScopedSaveState saved(g);
+            g.reduceClipRegion(front);
+            g.setColour(juce::Colours::black);
+            g.strokePath(front, juce::PathStrokeType(2.0f * unit));
+        }
+        else
+        {
+            // Original inactive mark: two filled discs, blue disc in front.
+            g.setColour(juce::Colour(0xff9fa2b6U));
+            g.fillEllipse(right);
+            g.setColour(juce::Colour(0xff495293U));
+            g.fillEllipse(left);
+        }
+        // Original inactive label is neutral grey, rather than lavender.
+        g.setColour(active ? tint : juce::Colour(0xff808080U));
+        // Original sample header: MONO fills the label gutter at both reference sizes.
+        g.setFont(font(area.getHeight() * (12.0f / 18.0f), true));
         g.drawFittedText("MONO", area.withTrimmedLeft(diameter * 1.95f).reduced(2.0f, 0.0f).toNearestInt(),
                          juce::Justification::centred, 1);
         return;
@@ -1554,7 +1740,7 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     {
         // Retained original 1.6.2 captures: cardinal teeth and dark backing.
         const float scale = area.getHeight() / 27.0f;
-        const auto centre = area.getCentre().translated(-2.5f * scale, 0.0f);
+        const auto centre = area.getCentre().translated(-2.0f * scale, 0.0f);
         const float outer = std::min(area.getWidth(), area.getHeight()) * 0.29f;
         g.setColour(juce::Colours::black);
         g.fillEllipse(juce::Rectangle<float>(outer * 2.12f, outer * 2.12f).withCentre(centre));
@@ -1577,6 +1763,21 @@ void BeatScholarLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton&
     }
     if (id == "toolbar.about")
     {
+        if (privateAboutArtwork_ != nullptr && button.getParentComponent() != nullptr)
+        {
+            const auto* svg = dynamic_cast<const juce::DrawableComposite*>(privateAboutArtwork_.get());
+            const auto source = svg != nullptr ? svg->getContentArea()
+                                               : privateAboutArtwork_->getDrawableBounds();
+            const auto* parent = button.getParentComponent();
+            const auto scaleX = static_cast<float>(parent->getWidth()) / 960.0f;
+            const auto scaleY = static_cast<float>(parent->getHeight()) / 540.0f;
+            const juce::Rectangle<float> target(868.0f * scaleX - button.getX(),
+                17.5f * scaleY - button.getY(), 78.0f * scaleX, (78.0f * 35.0f / 161.0f) * scaleY);
+            privateAboutArtwork_->draw(g, 1.0f,
+                juce::RectanglePlacement(juce::RectanglePlacement::centred)
+                    .getTransformToFit(source, target));
+            return;
+        }
         auto content = area.reduced(3.0f);
         const float logoSide = std::min(content.getHeight(), 25.0f);
         auto logo = content.removeFromLeft(logoSide).reduced(2.0f);
@@ -1621,23 +1822,29 @@ void BeatScholarLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, i
     const float textSpace = slider.getTextBoxPosition() == juce::Slider::NoTextBox
                                 ? 0.0f : std::min(18.0f, area.getHeight() * 0.24f);
     area.removeFromBottom(textSpace);
-    const float diameter = std::min(area.getWidth(), area.getHeight()) * 0.76f;
+    const auto id = slider.getComponentID();
+    const bool insertDial = id == "sound.0" || id == "sound.1"
+                            || id == "sound.2" || id == "sound.3"
+                            || id == "effect.0" || id == "effect.1" || id == "effect.2"
+                            || id == "effect.3" || id == "effect.4" || id == "effect.5";
+    const float diameter = std::min(area.getWidth(), area.getHeight())
+                           * (insertDial ? 0.775f : 0.76f);
     const auto knob = juce::Rectangle<float>(diameter, diameter).withCentre(area.getCentre());
     const auto centre = knob.getCentre();
     const float radius = diameter * 0.5f;
 
-    const auto id = slider.getComponentID();
     const bool percentage = id == "effect.6" || id == "effect.7" || id == "effect.8";
     const bool randomizerLevel = id == "random.0" || id == "random.2" || id == "random.3";
     const bool levelFill = percentage || randomizerLevel;
     const bool masterDial = id == "master.0" || id == "master.1"
                             || id == "master.2" || id == "master.3";
     if (darkMode_ && !levelFill)
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff232323), centre.x, knob.getY(),
-                                              juce::Colour(0xff141414), centre.x, knob.getBottom(), false));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff191919), centre.x, centre.y,
+                                              juce::Colour(0xff232323), centre.x + radius, centre.y, true));
     else
         g.setColour(juce::Colour(randomizerLevel ? 0xff1f2043U
-                                                : masterDial ? 0xff282856U : palette_.panelRaised));
+                                                : !levelFill ? 0xff282856U
+                                                : darkMode_ ? palette_.panel : palette_.panelRaised));
     g.fillEllipse(knob);
     if (levelFill && sliderPos > 0.0f)
     {
@@ -1660,7 +1867,8 @@ void BeatScholarLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, i
     if (!darkMode_ || levelFill)
     {
         g.setColour(juce::Colour(randomizerLevel ? 0xff6566a1U
-                                                : masterDial ? 0xff6c6cabU : palette_.borderBright));
+                                                : masterDial ? 0xff6c6cabU
+                                                : darkMode_ ? 0xff6e6e6eU : palette_.borderBright));
         g.drawEllipse(knob, std::max(1.5f, diameter * (randomizerLevel ? 0.045f : 0.055f)));
     }
     if (slider.isEnabled())
@@ -1671,9 +1879,10 @@ void BeatScholarLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, i
         {
             const auto pointer = juce::Point<float>(centre.x + std::sin(valueAngle) * radius * 0.68f,
                                                     centre.y - std::cos(valueAngle) * radius * 0.68f);
-            g.setColour(juce::Colour(palette_.text));
-            g.fillEllipse(juce::Rectangle<float>(std::max(3.0f, diameter * 0.11f),
-                                                 std::max(3.0f, diameter * 0.11f)).withCentre(pointer));
+            // Original 960/1280 captures use a white dot that scales with the dial.
+            g.setColour(juce::Colours::white);
+            const float dotDiameter = diameter * 0.14f;
+            g.fillEllipse(juce::Rectangle<float>(dotDiameter, dotDiameter).withCentre(pointer));
         }
     }
 
@@ -1710,10 +1919,11 @@ juce::Slider::SliderLayout BeatScholarLookAndFeel::getSliderLayout(juce::Slider&
     }
     else if (slider.getComponentID() == "master.4")
     {
-        // Keep the gain gesture range aligned with the painted stereo meters
-        // at every editor size, rather than JUCE's fixed 12-pixel thumb inset.
-        const int inset = juce::roundToInt(static_cast<float>(slider.getHeight()) * 12.0f / 118.0f);
-        layout.sliderBounds = slider.getLocalBounds().reduced(0, inset);
+        // The original's controlled 960px capture has 65px of travel.
+        // Preserve its unequal top/bottom insets as the editor scales.
+        const int top = juce::roundToInt(static_cast<float>(slider.getHeight()) * 16.0f / 118.0f);
+        const int bottom = juce::roundToInt(static_cast<float>(slider.getHeight()) * 15.0f / 118.0f);
+        layout.sliderBounds = slider.getLocalBounds().withTrimmedTop(top).withTrimmedBottom(bottom);
     }
     else if (slider.getComponentID() == "sound.5" && slider.isVertical())
     {
@@ -1777,20 +1987,36 @@ void BeatScholarLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, i
     {
         // The editor paints the live left/right meter rails behind this thumb.
         // Repainting opaque rails here would hide their output levels.
-        g.setColour(juce::Colour(palette_.text));
-        g.fillRoundedRectangle(area.withSizeKeepingCentre(area.getWidth() * 0.60f,
-                                                           area.getHeight() * (10.0f / 94.0f))
-                                   .withCentre({ area.getCentreX(), sliderPos }),
-                               area.getWidth() * 0.04f);
+        // Controlled 960/1280 captures scale the same 22 x 7px thumb and
+        // 65px travel. Keep the paint in design coordinates: scaling the
+        // rounded component/gesture bounds adds a pixel at the larger size.
+        const auto* editor = slider.getParentComponent();
+        const float scale = editor != nullptr
+            ? std::min(editor->getWidth() / 960.0f, editor->getHeight() / 540.0f)
+            : area.getWidth() / 37.0f;
+        const float originX = editor != nullptr
+            ? (editor->getWidth() - 960.0f * scale) * 0.5f - slider.getX()
+            : area.getCentreX() - 929.0f * scale;
+        const float originY = editor != nullptr
+            ? (editor->getHeight() - 540.0f * scale) * 0.5f - slider.getY()
+            : area.getBottom() - 525.0f * scale;
+        const float proportion = float(slider.valueToProportionOfLength(slider.getValue()));
+        // The captured lower endpoint has partial coverage at design row 528,
+        // and ends before row 705 at 1280px. Other positions retain 7px height.
+        const float thumbHeight = slider.getValue() <= slider.getMinimum() ? 6.75f : 7.0f;
+        const juce::Rectangle<float> thumb(originX + 918.0f * scale,
+            originY + (522.0f - 65.0f * proportion) * scale, 22.0f * scale, thumbHeight * scale);
+        g.setColour(juce::Colour(0xffd7dbf6U));
+        g.fillRoundedRectangle(thumb, 1.5f * scale);
         return;
     }
     if (id == "sound.5" && style == juce::Slider::LinearVertical)
     {
         const auto track = area.withSizeKeepingCentre(area.getWidth() * (6.0f / 42.0f),
                                                        area.getHeight());
-        g.setColour(juce::Colour(darkMode_ ? 0xff282828U : 0xff282856U));
+        g.setColour(juce::Colour(darkMode_ ? 0xff232323U : 0xff282856U));
         g.fillRoundedRectangle(track, track.getWidth() * 0.5f);
-        g.setColour(juce::Colour(palette_.text));
+        g.setColour(juce::Colour(0xffd7dbf6U));
         g.fillRoundedRectangle(area.withSizeKeepingCentre(area.getWidth() * (20.0f / 42.0f),
                                                            area.getHeight() * (8.0f / 89.0f))
                                    .withCentre({ area.getCentreX(), sliderPos }),
@@ -1804,7 +2030,7 @@ void BeatScholarLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, i
         const auto track = area.withSizeKeepingCentre(2.0f * scale, area.getHeight() * 0.82f);
         g.setColour(juce::Colour(palette_.border));
         g.fillRect(track);
-        g.setColour(juce::Colour(palette_.text));
+        g.setColour(juce::Colour(0xffd7dbf6U));
         g.fillRect(juce::Rectangle<float>(10.0f * scale, 2.0f * scale)
                        .withCentre({ track.getCentreX(), sliderPos }));
         return;
@@ -1832,6 +2058,7 @@ void BeatScholarLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, i
     if (id == "sound.6" && style == juce::Slider::LinearHorizontal)
     {
         // Saved original at 960 px: centered pan handle is 2 px wide and 9 px tall.
+        g.setColour(juce::Colour(0xffd7dbf6U));
         g.fillRoundedRectangle(juce::Rectangle<float>(area.getHeight() / 6.0f,
                                                        area.getHeight() * (2.0f / 3.0f))
                                    .withCentre({ sliderPos, track.getCentreY() }),

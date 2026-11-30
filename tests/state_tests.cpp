@@ -1,4 +1,5 @@
 #include "plugin/StateCodec.h"
+#include "plugin/UserData.h"
 #include "audio/AudioEngine.h"
 
 #include <cmath>
@@ -22,6 +23,103 @@ void check(bool condition, std::string_view message)
 
 
 
+
+void testDirectUserDataImport()
+{
+    const auto scratch = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getNonexistentChildFile("bsl-user-data-import", "", false);
+    const auto source = scratch.getChildFile("source");
+    const auto destination = scratch.getChildFile("destination");
+    for (const auto* category : { "Presets", "Kits", "Step Randomizer" })
+    {
+        const auto input = source.getChildFile(category);
+        check(input.getChildFile("User").createDirectory().wasOk(), "create import fixture");
+        check(input.getChildFile("probe.JSON").replaceWithText("exact fixture bytes"), "write direct fixture");
+        check(input.getChildFile("User/nested.json").replaceWithText("nested"), "write nested fixture");
+        check(destination.getChildFile(category).getChildFile("User").createDirectory().wasOk(),
+              "create existing user fixture");
+        check(destination.getChildFile(category).getChildFile("User/retained.json").replaceWithText("retained"),
+              "write retained fixture");
+    }
+    const auto result = bsl::importUserData(source, destination);
+    check(result.copied == 3 && result.failed == 0 && result.skippedDirectories == 3,
+          "import copies direct files and reports nonrecursive folders");
+    for (const auto* category : { "Presets", "Kits", "Step Randomizer" })
+    {
+        const auto output = destination.getChildFile(category);
+        check(output.getChildFile("probe.JSON").loadFileAsString() == "exact fixture bytes",
+              "import preserves bytes and basename in category root");
+        check(output.getChildFile("User/retained.json").loadFileAsString() == "retained",
+              "import preserves unrelated existing files");
+        check(!output.getChildFile("User/probe.JSON").exists()
+                  && !output.getChildFile("User/nested.json").exists(),
+              "import neither relocates direct files to User nor recursively imports");
+    }
+    check(bsl::importUserData(destination, destination).copied == 0
+              && destination.getChildFile("Presets/probe.JSON").loadFileAsString() == "exact fixture bytes",
+          "selecting the destination itself preserves source files");
+    check(bsl::importUserData(scratch.getChildFile("missing"), destination).copied == 0,
+          "missing categories import no files");
+    const auto alias = scratch.getChildFile("alias");
+    std::error_code error;
+    std::filesystem::create_directory_symlink(destination.getFullPathName().toStdString(),
+                                               alias.getFullPathName().toStdString(), error);
+    check(!error, "create aliased import fixture");
+    const auto aliased = bsl::importUserData(alias, destination);
+    check(aliased.copied == 0 && aliased.failed == 0
+              && destination.getChildFile("Presets/probe.JSON").loadFileAsString() == "exact fixture bytes",
+          "aliased source preserves the same underlying file");
+    check(source.getChildFile("Presets/probe.JSON").replaceWithText("replacement"), "write replacement");
+    check(bsl::importUserData(source, destination).copied == 3
+              && destination.getChildFile("Presets/probe.JSON").loadFileAsString() == "replacement",
+          "ordinary collisions silently replace destination bytes");
+    const auto unreadable = source.getChildFile("Presets/probe.JSON");
+    std::filesystem::permissions(unreadable.getFullPathName().toStdString(), std::filesystem::perms::none, error);
+    check(!error, "make unreadable copy fixture");
+    const auto failed = bsl::importUserData(source, destination);
+    std::filesystem::permissions(unreadable.getFullPathName().toStdString(),
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, error);
+    check(failed.failed == 1 && destination.getChildFile("Presets/probe.JSON").loadFileAsString() == "replacement",
+          "failed source copy preserves the existing destination");
+    scratch.deleteRecursively();
+}
+
+void testImportedSliceTimingRoundTrip()
+{
+    auto source = bsl::ProjectState::makeDefault();
+    auto& beat = source.patterns[0].lanes[0].beats[0];
+    beat = bsl::BeatState::withSubdivision(24, 0, 0.8f);
+    const double captured = std::nextafter(0.625, 0.0);
+    beat.slices[15].importedStartFraction = captured;
+    auto restored = bsl::ProjectState::makeDefault();
+    const auto blob = bsl::statecodec::encode(source);
+    check(bsl::statecodec::decode(blob.getData(), blob.getSize(), restored)
+              && restored.patterns[0].lanes[0].beats[0].startFraction(15) == captured,
+          "host recall preserves imported timing below a simultaneous boundary exactly");
+    check(bsl::statecodec::decodePresetJson(bsl::statecodec::encodePresetJson(source), restored)
+              && restored.patterns[0].lanes[0].beats[0].startFraction(15) == captured,
+          "preset JSON preserves imported timing exactly");
+    for (const int subdivision : { 45, 17, 29 })
+    {
+        auto small = bsl::ProjectState::makeDefault();
+        auto& smallBeat = small.patterns[0].lanes[0].beats[0];
+        smallBeat = bsl::BeatState::withSubdivision(subdivision, 0, 0.8f);
+        const double fraction = 1.0 / subdivision;
+        smallBeat.slices[1].importedStartFraction = fraction;
+        const auto host = bsl::statecodec::encode(small);
+        check(bsl::statecodec::decode(host.getData(), host.getSize(), restored)
+                  && restored.patterns[0].lanes[0].beats[0].slices[1].importedStartFraction == fraction,
+              "host recall preserves small imported fractions exactly");
+        check(bsl::statecodec::decodePresetJson(bsl::statecodec::encodePresetJson(small), restored)
+                  && restored.patterns[0].lanes[0].beats[0].slices[1].importedStartFraction == fraction,
+              "preset JSON preserves small imported fractions exactly");
+    }
+    beat.rotate(0);
+    beat.setSubdivision(24);
+    check(beat.startFraction(15) == captured, "no-op edits retain imported timing");
+    beat.rotate(1);
+    check(!beat.slices[16].importedStartFraction, "rotation discards stale timing");
+}
 
 void testMidiDisplayDefaultsAndLegacyRecall()
 {
@@ -810,6 +908,42 @@ void testLegacyDeclaredLoopAndStandaloneTempo()
           "a short legacy lane still fails without altering the destination");
 }
 
+void testLegacySliceStartsAreBeatFractions()
+{
+    // Seven-way positions captured from Step 4 include rounding below i / 7.
+    // Time.start stays normalized when the beat duration changes with its meter.
+    const std::array<const char*, 7> starts {
+        "0", "0.14285714285714285", "0.2857142857142857", "0.42857142857142855",
+        "0.5714285714285714", "0.7142857142857142", "0.857142857142857"
+    };
+    for (const int denominator : { 2, 4, 8 })
+    {
+        juce::String steps;
+        for (const auto* start : starts)
+        {
+            if (steps.isNotEmpty()) steps += ",";
+            steps += "{\"Time\":{\"start\":" + juce::String(start)
+                + "},\"enabled\":true,\"Event\":{\"noteNum\":36,\"velocity\":0.8}}";
+        }
+        const auto json = juce::String(R"({"Seq":{"Patterns":{"Patterns":[{"Events":{
+            "LoopTime":{"Bars":[{"num":1,"denum":)") + juce::String(denominator)
+            + R"(}]},"Sequences":[{"Sequences":[{"duration":)"
+            + juce::String(4.0 / denominator) + ",\"Steps\":[" + steps + "]}]}]}}]}}}";
+        auto state = bsl::ProjectState::makeDefault();
+        const bool imported = bsl::statecodec::importLegacyPresetJson(json, state);
+        check(imported, "legacy non-unit beat timing fixture imports");
+        if (!imported) continue;
+        const auto& beat = state.patterns[0].lanes[0].beats[0];
+        for (std::size_t index = 0; index < starts.size(); ++index)
+        {
+            const double expected = juce::String(starts[index]).getDoubleValue();
+            check(beat.slices[index].importedStartFraction == expected
+                      && beat.startFraction(index) == expected,
+                  "legacy Time.start retains its exact fraction independently of beat duration");
+        }
+    }
+}
+
 void testLegacyPresetAdapterPublishesOnlyValidatedProject()
 {
     const juce::String json = R"json({
@@ -851,6 +985,24 @@ void testLegacyPresetAdapterPublishesOnlyValidatedProject()
     })json";
     auto state = bsl::ProjectState::makeDefault();
     check(bsl::statecodec::importLegacyPresetJson(json, state), "legacy preset JSON imports");
+    for (const auto& [text, steps] : std::array<std::pair<const char*, int>, 3> {
+             std::pair { "0.91", 91 }, { "0.9137", 91 }, { "0.916", 92 } })
+    {
+        auto panState = bsl::ProjectState::makeDefault();
+        const auto panJson = json.replace("\"Pan\":0.5", "\"Pan\":\"" + juce::String(text) + "\"");
+        check(bsl::statecodec::importLegacyPresetJson(panJson, panState)
+                  && (panState.kit.pads[0].pan + 1.0f) * 0.5f == steps * 0.01f,
+              "legacy pan restore matches original hundredth-step float rounding");
+    }
+
+    auto timedState = bsl::ProjectState::makeDefault();
+    const auto timedJson = json.replace(
+        "{\"enabled\":true,\"Event\":{\"noteNum\":48",
+        "{\"Time\":{\"start\":0.49999999999999994},\"enabled\":true,\"Event\":{\"noteNum\":48");
+    check(bsl::statecodec::importLegacyPresetJson(timedJson, timedState)
+              && timedState.patterns[0].lanes[0].beats[1].startFraction(1)
+                   == std::nextafter(0.5, 0.0),
+          "legacy import retains sub-ULP slice ordering from Time.start");
     auto mappedPreset = juce::JSON::parse(json);
     auto& firstPad = mappedPreset.getProperty("Sampler", {}).getProperty("Pads", {})
         .getProperty("Pads", {}).getArray()->getReference(0);
@@ -1157,6 +1309,10 @@ void testLegacyPresetAdapterPublishesOnlyValidatedProject()
           "legacy Drive remains enabled independently of a missing Aux3 send");
 
     auto gainRecall = bsl::ProjectState::makeDefault();
+    check(bsl::statecodec::importLegacyPresetJson(
+              json.replace("\"Volume\":\"-6.0206 dB\"", "\"Volume\":\"-3.86 dB\""), gainRecall)
+              && gainRecall.kit.pads[1].gain == 0.6412094831466675f,
+          "legacy kick dB conversion preserves the original quantizer-boundary gain");
     check(bsl::statecodec::importLegacyPresetJson(
               json.replace("\"Volume\":\"-6.0206 dB\"", "\"Volume\":\"3.78 dB\""), gainRecall)
               && gainRecall.kit.pads[1].gain == 1.5452543497085571f,
@@ -1517,6 +1673,10 @@ void testLegacyKitAdapterImportsLayersAndProcessing()
     const float expectedMasterGain = std::pow(10.0f, -3.41f / 20.0f);
     check(std::abs(master.gain - expectedMasterGain) < 1.0e-6f,
           "scalar legacy Params.Master dB value converts exactly to linear gain");
+    bsl::MasterState roundedMaster;
+    check(bsl::statecodec::importLegacyKitJson(json.replace("-3.41 dB", "-6.14 dB"), kit, roundedMaster)
+              && roundedMaster.gain == 0.49317377805709839f,
+          "legacy master dB parser preserves the captured float multiplication rounding");
 }
 
 void testNativeKitAndRandomizerJsonRoundTrip()
@@ -1715,10 +1875,32 @@ void testMidiChannelRecallAndCompatibility()
     }
 }
 
+void testImportedPanPrecisionRoundTrip()
+{
+    auto source = bsl::ProjectState::makeDefault();
+    source.kit.pads[0].pan = 0.24f * 2.0f - 1.0f;
+    source.kit.pads[0].importedPanNormalized = 0.24f;
+    auto restored = bsl::ProjectState::makeDefault();
+    check(bsl::statecodec::decodePresetJson(bsl::statecodec::encodePresetJson(source), restored)
+              && restored.kit.pads[0].pan == source.kit.pads[0].pan
+              && restored.kit.pads[0].importedPanNormalized == 0.24f,
+          "native save and reload retains imported normalized pan precision");
+    source.kit.pads[0].importedPanNormalized = -1.0f;
+    check(bsl::statecodec::decodePresetJson(bsl::statecodec::encodePresetJson(source), restored)
+              && restored.kit.pads[0].importedPanNormalized == -1.0f,
+          "states without imported pan precision clear a previous hint");
+    source.kit.pads[0].importedPanNormalized = 1.01f;
+    check(!source.isValid() && bsl::statecodec::encodePresetJson(source).isEmpty(),
+          "out-of-range imported normalized pan cannot be saved");
+}
+
 } // namespace
 
 int main()
 {
+    testImportedPanPrecisionRoundTrip();
+    testDirectUserDataImport();
+    testImportedSliceTimingRoundTrip();
     testMidiDisplayDefaultsAndLegacyRecall();
     testMidiDisplayWriterStoresBothPreferencesExplicitly();
     testMidiDisplayOldWriterBlobsKeepTheirChoice();
@@ -1740,6 +1922,7 @@ int main()
     testNativePresetIsUtf8JsonAndRejectsInvalidInputAtomically();
     testLegacyRandomizerAdapterUsesInstalledSchema();
     testLegacyDeclaredLoopAndStandaloneTempo();
+    testLegacySliceStartsAreBeatFractions();
     testLegacyPresetAdapterPublishesOnlyValidatedProject();
     testDriveStateCompatibilityAndOriginalEnable();
     testLegacyHighPassFrequencyAndEnable();

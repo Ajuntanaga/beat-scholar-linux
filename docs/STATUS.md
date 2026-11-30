@@ -1,52 +1,128 @@
-# Project status — 2026-11-27
+# Project status — 2026-11-30
 
-Full reference parity is not complete. Behavioral findings and source conflicts
-are described in [REFERENCES.md](REFERENCES.md).
+The standalone app and VST3 are development candidates. Full reference parity
+is not complete. This checkpoint includes repairs to audio, scheduling,
+playback lighting, state recall and editor geometry. Behavioral findings and
+source conflicts are described in [REFERENCES.md](REFERENCES.md).
 
-## Current validation
+The agreed scope excludes activation, trial enforcement, license entry/status,
+vendor update checks, and account/device deactivation. Third-party license
+notices for the Linux build remain included.
 
-Published checkpoint: `83d9b60` (offline dependency licenses in all preset menus).
-[GitHub validation run 45975136530](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/45975136530)
-completed successfully. The previous run on `5233dce` also completed successfully.
-The earlier state-roundtrip test-host mismatch has been repaired and published.
+## What changed
 
-Both standalone and VST3 candidates built locally with the latest chooser
-changes. Their full isolated editor suite passed in 76.68 seconds. All eight isolated chooser checks passed; inspected screenshots confirm titles and empty save fields. The published
-license repair passed the full isolated editor suite in 74.12 seconds.
-Factory-asset playback remains distinct from CI checks without those assets.
+- Audio conversion now follows the measured Pad Drive, gain, pan, fine-pitch
+  and Master compression behavior. Rate-change preparation preserves gain
+  state for Master, compression and effects.
+- Scheduling preserves imported slice timing and simultaneous-event order.
+  Pattern changes around natural loops retain the correct note ownership and
+  release order. Standalone timing uses integer-sample clock spans.
+- Pie slices hold their sounding or rest color for the scheduled slice
+  interval. Pad and sample-body illumination follow audio activity.
+- Pad Level double-click entry displays and accepts decibels while retaining
+  the existing linear host parameter and saved gain. Master thumb geometry,
+  Pad Level popup placement and typography, and light-theme sidebar Copy
+  icons have been corrected against reference captures.
+- MIDI display defaults and history behavior match the captured desktop
+  version. Legacy preset navigation preserves application preferences and
+  Enable choices. Older native saves retain their note labels.
+- Randomizer probability and decision history follow the recorded behavior.
+  Disabled velocity settings are preserved, and denominator dragging retains
+  fractional movement.
+- File-dialog titles, theme colors, sample glyphs, default editor size and F2
+  reset have been aligned with the reference. The default size is 960×540,
+  with a 480×270 minimum; rendered checks also cover 2560×1440.
+- User Data import copies direct files into the original category roots.
+  The implementation protects existing files against failed copies and
+  source/destination aliases. Export remains unresolved.
 
-## Recent changes
+## Validation
 
-- Randomizer probability, persistent decision history, disabled-velocity
-  preservation, and silent subdivision growth match the recorded observations.
-- MIDI display controls and fresh defaults match desktop 1.6.2 while older
-  native saves retain their labels.
-- Denominator dragging preserves fractional movement and resets it on pattern
-  changes and bar-count changes.
+Both candidate formats rebuilt after the audio restart repair. All 16 local
+CTest checks passed in 268.01 seconds, covering core, audio, scheduler, factory
+migration/playback, effects, ambience, state, headless editor, host validation,
+and actual-VST3 smoke, MIDI, panic and routing checks.
 
-## Remaining limitations
+Later editor-only repairs passed their focused checks and the complete
+isolated editor suite. The latest full editor run passed in 85.04 seconds
+after the sidebar Copy correction. The 16-check integration result predates
+those later drawing changes. Remote validation of this source checkpoint is
+pending; older CI results do not validate it.
 
-- Fine visual differences remain. Matching individual crops does not establish
-  whole-interface pixel identity across sizes.
-- Sector-hold behavior and timer cadence are established, but actual host
-  repaint jitter and visibility of slices shorter than one tick are not.
-- User Data export compatibility and the intended Linux behavior remain
-  unresolved; original import behavior is unverified.
-- Real audio-device change/reconnect behavior has not been established.
-- These checks cover development candidates. Equivalence with currently
-  installed binaries has not been established.
+The standalone settings/relaunch suite previously passed, as did eight
+isolated file-chooser checks. Screenshots were inspected at the minimum and
+large window sizes. These checks use isolated development candidates and do
+not describe the installed binaries.
 
-### Open Source Libs window (2026-11-27)
+Selected original-plugin comparisons include:
 
-Main, kit and randomizer preset menus now open a shared license window. Its
-600 x 400 layout follows the captured original; the list and offline notices
-cover this build's JUCE, chowdsp_fft and Montserrat dependencies. The original
-link action remains unverified. Standalone, VST3 and editor targets built
-serially; the isolated editor suite passed in 74.12 seconds, including notice
-content, navigation, close/reopen and editor-owned window cleanup. Screenshots
-were inspected. An earlier test run received SIGTERM without a result; the
-retry passed. Full reference parity remains open.
+| Comparison | Result and tested scope |
+| --- | --- |
+| Rate-change restart | Six 48-to-44.1 kHz cases match exactly: dry, compression after 64- and 512-frame warmups, Room, distortion, and all effects together. A fresh-start all-effects control also matches. Each covers 476,280 frames and 114 MIDI events. |
+| Latest alternate patterns | The second pattern in 744 Funky Break and patterns two through six in Perform Trap HH match all 2,857,680 frames and 1,078 ordered MIDI events across 34 outputs at 44.1 kHz, 512-frame blocks and 100 BPM, with factory effects retained. |
+| Live tempo ramps | Level 5 matches 226 ordered MIDI events and 352,800 frames across 34 outputs during two linear ramps, 120 to 144 to 96 BPM, with pattern changes. The capture uses 44.1 kHz and 512-frame blocks. |
+| Mixed-length pattern switching | Level 5 matches 701 ordered MIDI events and 1,764,000 frames across 34 outputs through patterns 0, 1, 2 and back to 0, at 44.1 kHz, 512-frame blocks and 100 BPM. |
+| Dense timing and high output | Swing to Pitch matches 2,534 MIDI events and all 34 audio channels bit-for-bit over four seconds at 300 BPM, 48 kHz and 64-frame blocks. High peaks also occur in the original; no attenuation was added. |
+| Distortion and compression | 16 Stairs to Heaven matches 219 MIDI events and 480,000 frames across 34 outputs at 48 kHz and 64-frame blocks, with Master compression enabled and bypassed. |
 
-File-dialog follow-up: all eight main/kit load/save checks passed across isolated standalone and VST3 editor wrappers (titles, user directories, cancellation preserving state/history). Screenshot inspection confirmed blank filename fields in the inspected save dialogs. Native file extensions and operating-system dialog styling remain documented differences.
+These are bounded comparisons. They do not establish every preset, tempo,
+block size, host lifecycle or combination of controls.
 
-Enable retention: original factory navigation preserves all four switches. The legacy loader now matches; native recall remains unchanged. Both formats rebuilt and the full isolated editor suite passed in 80.58 seconds, including the retention and chooser regressions.
+A historical evidence index recognizes full-loop, sample-exact audio reports
+for 212 of 244 factory patterns (86.89%). Some static or switching evidence is
+attributed to 236 patterns (96.72%). These percentages describe recorded
+coverage across development checkpoints, not current-build certification or
+overall project completion. Private factory assets and original captures are
+not distributed in this repository.
+
+Visual checks found:
+
+- Four isolated standalone/REAPER captures observed all twelve tested slice
+  positions in order across 4,985 observations, with exact sounding/rest hold
+  colors and no sampled overlap or fade. Median sampling was 4.1–4.2 ms.
+- Pad Level typography reduced mean RGB crop error from 15.113 to 6.507 at
+  0 dB, 18.237 to 7.804 at -6 dB, 15.521 to 5.992 at +6 dB, and 27.936 to
+  8.763 at minimum. These measurements include caret timing and platform
+  rasterization; they do not identify the original font.
+- The three light-theme Copy reference crops improved by 36.87%, 13.44%
+  and 81.28% in mean RGB error. All sixteen before/after captures confined
+  changes to that region; dark captures were unchanged. The original Bars
+  comparison covers 960 pixels. The 1280-pixel Bars check establishes only
+  consistency between candidate wrappers.
+- Caching unchanged child controls reduced median whole-paint CPU time from
+  6.77 to 4.88 ms in a six-second comparison. Total capture CPU and worst
+  visible delay did not improve, so this is not a sustained CPU or latency
+  guarantee.
+
+## What remains
+
+- Fine rasterization and glyph differences remain. Matching selected crops
+  does not establish whole-interface pixel identity across sizes.
+- Audio-publication-to-framebuffer delay still has variable tails. Physical
+  display timing and visibility of slices shorter than one UI tick remain
+  unverified. CPU throttling affected observed wall-clock lit durations.
+- Plate processing at 96 kHz with eight-frame blocks exceeded the callback
+  deadline on all 12,000 measured blocks in both hosts. The candidate averaged
+  746 microseconds against an 83-microsecond budget. The original measurement
+  includes Wine/yabridge overhead. Audio and MIDI matched, but this extreme
+  configuration was not real-time-safe in the measured setup; broader
+  real-time performance remains unverified.
+- User Data import matches the observed direct-file, category-root behavior,
+  including silent overwrite. Imported files are not automatically added to
+  the User menu. Original Export checks produced an empty destination even
+  with a saved preset present; the intended Linux export behavior is pending
+  a compatibility decision.
+- Physical audio-device reconnect remains unverified. In an isolated
+  software-server-loss test the app survived, and manual output reselection
+  restored audio and advancing slice lights. No automatic reconnection
+  occurred during a 13-second observation. Synthetic recordings before and
+  after recovery were finite and nonzero, with peak approximately 0.182 and
+  RMS approximately 0.089 in both.
+- Installed standalone and VST3 binaries differ from the tested candidates.
+  Deployment remains outstanding. The live REAPER session and installed
+  artifacts have been preserved.
+
+The custom-sample dropdown intentionally follows the manual's working
+behavior, as requested, despite the captured desktop version not opening it.
+Vendor update checks are outside the agreed scope. Neither difference is an
+unresolved implementation defect.

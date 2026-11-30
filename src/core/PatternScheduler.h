@@ -39,6 +39,7 @@ struct PatternRenderSegment
     std::int32_t sampleCount = 0;
     PatternId patternId = 0;
     double phaseQuarterNotes = 0.0;
+    double originQuarterNotes = 0.0;
 };
 
 class AudioThreadResetRequest
@@ -74,6 +75,7 @@ private:
     {
         double targetQuarterNote = 0.0;
         bool atCallbackStart = false;
+        std::int32_t firstBlockOffset = 0;
         PatternId patternId = 0;
         std::uint64_t sequence = 0;
     };

@@ -1,10 +1,12 @@
 #include "plugin/StateCodec.h"
+#include "core/PadGain.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -72,6 +74,18 @@ juce::var sliceToVar(const SliceState& slice)
     set(result, "velocity", slice.velocity);
     set(result, "enabled", slice.enabled);
     set(result, "velocityAssigned", slice.velocityAssigned);
+    if (slice.importedStartFraction)
+    {
+        // Preserve ordering-significant low bits with significant digits,
+        // not decimal places. to_chars also avoids locale-dependent formatting.
+        char text[32];
+        const auto formatted = std::to_chars(std::begin(text), std::end(text),
+                                             *slice.importedStartFraction,
+                                             std::chars_format::general,
+                                             std::numeric_limits<double>::max_digits10);
+        set(result, "importedStartFraction",
+            juce::String::fromUTF8(text, static_cast<int>(formatted.ptr - text)));
+    }
     return result;
 }
 
@@ -145,6 +159,8 @@ juce::var padToVar(const PadState& pad)
     set(result, "layerMix", pad.layerMix);
     set(result, "gain", pad.gain);
     set(result, "pan", pad.pan);
+    if (pad.importedPanNormalized >= 0.0f)
+        set(result, "importedPanNormalized", pad.importedPanNormalized);
     set(result, "attackSeconds", pad.attackSeconds);
     set(result, "decaySeconds", pad.decaySeconds);
     set(result, "sustainLevel", pad.sustainLevel);
@@ -372,6 +388,8 @@ bool readSlice(const juce::var& encoded, SliceState& slice, int version,
     slice.enabled = readBool(encoded, "enabled", false);
     // Older projects already stored a velocity for every note, including disabled ones.
     slice.velocityAssigned = readBool(encoded, "velocityAssigned", true);
+    if (!get(encoded, "importedStartFraction").isVoid())
+        slice.importedStartFraction = readDouble(encoded, "importedStartFraction", 0.0);
     return true;
 }
 
@@ -513,6 +531,7 @@ bool readPad(const juce::var& encoded, PadState& pad, int version)
     pad.layerMix = readFloat(encoded, "layerMix", pad.layerMix);
     pad.gain = readFloat(encoded, "gain", pad.gain);
     pad.pan = readFloat(encoded, "pan", pad.pan);
+    pad.importedPanNormalized = readFloat(encoded, "importedPanNormalized", -1.0f);
     pad.attackSeconds = normalizeEnvelopeDuration(readFloat(encoded, "attackSeconds", pad.attackSeconds));
     pad.decaySeconds = normalizeEnvelopeDuration(readFloat(encoded, "decaySeconds", pad.decaySeconds));
     pad.sustainLevel = readFloat(encoded, "sustainLevel", pad.sustainLevel);
@@ -710,7 +729,8 @@ float legacyLinearGain(const juce::var& value, float fallback)
         return fallback;
     const auto text = value.toString().trim();
     const float number = legacyNumber(value, fallback);
-    const float gain = text.containsIgnoreCase("dB") ? std::pow(10.0f, number / 20.0f)
+    // Preserve float multiplication rounding used by the reference dB parser.
+    const float gain = text.containsIgnoreCase("dB") ? std::pow(10.0f, number * 0.05f)
                                                      : number;
     return std::clamp(gain, 0.0f, 4.0f);
 }
@@ -723,13 +743,13 @@ float legacyPadGain(const juce::var& value, float fallback)
     // Original pad Volume restores through its skewed parameter range, even
     // when the preset supplies dB. Preserve that float roundtrip: its rounding
     // is audible downstream of high-gain auxiliary distortion.
-    constexpr float maximum = 1.9952623844146729f;
-    constexpr float skew = 0.3344777524471283f;
-    const float gain = std::clamp(legacyLinearGain(value, fallback), 0.0f, maximum);
-    if (gain == 0.0f)
-        return 0.0f;
-    const float normalized = std::pow(gain / maximum, skew);
-    return std::exp(std::log(normalized) / skew) * maximum;
+    const auto text = value.toString().trim();
+    // The pad dB parser multiplies in float precision. Division by 20 can
+    // choose the adjacent normalized value, amplified by master quantization.
+    const float gain = text.containsIgnoreCase("dB")
+        ? std::clamp(std::pow(10.0f, legacyNumber(value, fallback) * 0.05f), 0.0f, 4.0f)
+        : legacyLinearGain(value, fallback);
+    return bsl::padGainFromNormalized(bsl::padGainToNormalized(gain));
 }
 
 float legacyCutoff(const juce::var& value, float fallback)
@@ -893,7 +913,12 @@ bool readLegacyPad(const juce::var& sourcePad, PadState& pad)
     pad.layerMix = percentOrUnit(get(params, "LayerMix"), pad.layerMix);
     pad.oneShot = legacyEnabled(get(params, "OneShot"), pad.oneShot);
     pad.mono = legacyEnabled(get(params, "Mono"), false);
-    pad.pan = std::clamp(readFloat(params, "Pan", 0.5f) * 2.0f - 1.0f, -1.0f, 1.0f);
+    // Original preset restore snaps normalized pan to a float 0.01 interval.
+    // Keep the multiplication: 91 * 0.01f differs from the parsed float 0.91f.
+    const float pan = readFloat(params, "Pan", 0.5f);
+    const float snappedPan = std::clamp(std::floor(pan / 0.01f + 0.5f) * 0.01f, 0.0f, 1.0f);
+    pad.pan = snappedPan * 2.0f - 1.0f;
+    pad.importedPanNormalized = snappedPan;
     // The original Length parameter snaps to its float 0.01 interval on restore.
     // Preserve the multiply after rounding: 86 * 0.01f differs from 0.86f.
     const float length = percentOrUnit(get(params, "Length"), 0.0f);
@@ -1424,6 +1449,17 @@ bool importLegacyPresetJson(const juce::String& json, ProjectState& destination)
                     slice.velocity = readFloat(event, "velocity", 0.8f);
                     slice.enabled = readBool(step, "enabled", false);
                     slice.velocityAssigned = true;
+                    const auto time = get(step, "Time");
+                    if (!get(time, "start").isVoid())
+                    {
+                        // Legacy starts are already fractions of the beat, including
+                        // half- and eighth-note beats. Preserve their saved rounding.
+                        const double fraction = readDouble(time, "start", 0.0);
+                        const double nominal = static_cast<double>(beat.slices.size()) / steps->size();
+                        if (std::isfinite(fraction) && fraction >= 0.0 && fraction < 1.0
+                            && std::abs(fraction - nominal) <= 1.0e-12)
+                            slice.importedStartFraction = fraction;
+                    }
                     beat.slices.push_back(slice);
                 }
                 lane.beats.push_back(std::move(beat));

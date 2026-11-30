@@ -25,6 +25,7 @@ struct TransportFrame
     double patternPhaseQuarterNotes = std::numeric_limits<double>::quiet_NaN();
     // Host automation overrides the immutable project snapshot for this block.
     std::optional<SwingReference> swingReference;
+    double patternOriginQuarterNotes = std::numeric_limits<double>::quiet_NaN();
 
     bool timingUsable() const
     {

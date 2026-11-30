@@ -63,6 +63,21 @@ struct BeatScholarLinuxProcessorTestAccess
 
 struct BeatScholarLinuxEditorTestAccess
 {
+    static bool hasPrivateWordmark(const BeatScholarLinuxEditor& editor)
+    {
+        return editor.privateWordmark_ != nullptr;
+    }
+
+    static bool hasPrivateDrumArtwork(const BeatScholarLinuxEditor& editor, std::size_t pad)
+    {
+        return editor.lookAndFeel_.privateDrumArtwork(pad) != nullptr;
+    }
+
+    static bool hasFallbackWordmark(const BeatScholarLinuxEditor& editor)
+    {
+        return editor.title_.isVisible();
+    }
+
     static juce::DocumentWindow* showLicenses(BeatScholarLinuxEditor& editor)
     {
         editor.showOpenSourceLicenses();
@@ -197,6 +212,7 @@ void testSectors(const juce::File& output)
     state.patterns.front().lanes = { bsl::LaneState::make(4) };
     state.ui.selectedPad = 15;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const auto centre = juce::Point<float>(67.0f + 1067.0f / 8.0f, 313.0f);
     constexpr float radius = (1067.0f / 4.0f) * 0.4f;
     const std::array colours { 0xffbe3063U, 0xff495dcbU, 0xff30be71U, 0xffe11430U,
@@ -253,6 +269,7 @@ void testPartialSliceOutlines(const juce::File& output)
     auto& state = processor->projectState();
     state.patterns.front().lanes = { bsl::LaneState::make(4) };
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const auto panel = juce::Colour(bsl::ui::colour::panel);
     for (const int width : { 1280, 960 })
     {
@@ -429,6 +446,7 @@ void testSoundControlEditsPreserveOtherValues()
     processor->setStateInformation(encoded.getData(), static_cast<int>(encoded.getSize()));
     const auto before = pad;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* level = dynamic_cast<juce::Slider*>(editor->findChildWithID("sound.5"));
     auto* pitch = dynamic_cast<juce::Slider*>(editor->findChildWithID("sound.2"));
     check(level != nullptr && pitch != nullptr, "find sound controls for independent editing");
@@ -602,6 +620,74 @@ float renderAuditionEnergy(std::initializer_list<float> velocities)
         energy += std::abs(audio.getSample(0, frame));
     processor.releaseResources();
     return energy;
+}
+
+void testAudioReprepareRetainsLoadedSample()
+{
+    auto project = bsl::ProjectState::makeDefault();
+    auto wav = constantPcm16Wav(48000, 48000);
+    for (int frame = 0; frame < 48000; ++frame)
+    {
+        const auto value = static_cast<std::int16_t>(12000.0 * std::sin(
+            juce::MathConstants<double>::twoPi * 440.0 * frame / 48000.0));
+        const auto bits = static_cast<std::uint16_t>(value);
+        wav[44 + 2 * frame] = static_cast<std::uint8_t>(bits & 255U);
+        wav[45 + 2 * frame] = static_cast<std::uint8_t>(bits >> 8U);
+    }
+    const juce::MemoryBlock bytes(wav.data(), wav.size());
+    auto& pad = project.kit.pads.front();
+    pad.factorySampleIds = {};
+    pad.customSamples[0].name = "reprepare.wav";
+    pad.customSamples[0].sha256 = juce::SHA256(bytes).toHexString().toStdString();
+    pad.customSamples[0].base64 = juce::Base64::toBase64(bytes.getData(), bytes.getSize()).toStdString();
+    pad.oneShot = true;
+    pad.hpfBypass = true;
+    const auto encoded = bsl::statecodec::encode(project);
+    BeatScholarLinuxProcessor processor;
+    processor.setStateInformation(encoded.getData(), static_cast<int>(encoded.getSize()));
+    for (const double rate : { 48000.0, 44100.0, 96000.0, 48000.0 })
+    {
+        const int blockSize = rate == 44100.0 ? 128 : 512;
+        processor.setRateAndBufferSizeDetails(rate, blockSize);
+        processor.prepareToPlay(rate, blockSize);
+        processor.stopStandalone();
+        settleMainGain(processor, blockSize);
+        processor.triggerPad(0, 1.0f);
+        juce::AudioBuffer<float> audio(processor.getTotalNumOutputChannels(), blockSize);
+        juce::MidiBuffer midi;
+        float energy = 0.0f;
+        bool finite = true;
+        float previous = 0.0f;
+        std::vector<double> crossings;
+        for (int rendered = 0; rendered < static_cast<int>(rate * 0.25); rendered += blockSize)
+        {
+            midi.clear();
+            processor.processBlock(audio, midi);
+            for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+                for (int frame = 0; frame < blockSize; ++frame)
+                {
+                    const float value = audio.getSample(channel, frame);
+                    finite = finite && std::isfinite(value);
+                    energy += std::abs(value);
+                    if (channel == 0)
+                    {
+                        if (previous < 0.0f && value >= 0.0f)
+                            crossings.push_back(rendered + frame - value / (value - previous));
+                        previous = value;
+                    }
+                }
+        }
+        check(finite && energy > 0.01f, "loaded sample remains audible and finite after audio reprepare");
+        check(crossings.size() > 80, "reprepared sample produces enough cycles to measure pitch");
+        if (crossings.size() > 1)
+        {
+            const double frequency = rate * (crossings.size() - 1)
+                / (crossings.back() - crossings.front());
+            check(std::abs(frequency - 440.0) < 1.0,
+                  "audio reprepare preserves the embedded sample's 440 Hz pitch");
+        }
+        processor.releaseResources();
+    }
 }
 
 void testEmptyPadRestoreIsSilent()
@@ -1203,7 +1289,7 @@ void testReferenceLaneSpacing(const juce::File& output)
     // gutter and centres at client y163,258,353,448 (1280px capture).
     // Separator colours were sampled at client x60 in the 960px capture.
     const std::array<juce::uint32, 3> separatorColours { 0xff201d50, 0xff221f53, 0xff221f53 };
-    for (const int width : { 960, 1280, 1920 })
+    for (const int width : { 960, 1280, 1920, 2560 })
     {
         auto processor = std::make_unique<BeatScholarLinuxProcessor>();
         auto& state = processor->projectState();
@@ -1212,6 +1298,11 @@ void testReferenceLaneSpacing(const juce::File& output)
         state.ui.selectedPad = 15;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
         editor->setSize(width, width * 9 / 16);
+        auto constrained = editor->getBounds();
+        editor->getConstrainer()->checkBounds(constrained, editor->getBounds(),
+            { 0, 0, 4096, 2304 }, false, false, true, true);
+        check(constrained.getWidth() == width && constrained.getHeight() == width * 9 / 16,
+              "reference resize limits permit editor sizes beyond full HD");
         const float scale = static_cast<float>(width) / 1280.0f;
         const auto snapshot = editor->createComponentSnapshot(editor->getLocalBounds());
         for (int row = 1; row < 4; ++row)
@@ -1238,6 +1329,8 @@ void testReferenceLaneSpacing(const juce::File& output)
                   "thin beat boundaries match the reference canvas contrast");
             saveVisual(*editor, output, "reference-lane-spacing.png");
         }
+        if (width == 2560)
+            saveVisual(*editor, output, "reference-large-editor.png");
     }
 }
 
@@ -1253,6 +1346,7 @@ void testMixedMeterGeometry(const juce::File& output)
         pattern.lanes.front().beats[beat] = bsl::BeatState::withSubdivision(1, static_cast<std::uint8_t>(beat), 1.0f);
     state.ui.selectedPad = 15;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const std::array lengths { 2.0f, 2.0f, 1.0f, 1.0f, 0.5f, 0.5f, 0.25f, 0.25f };
     const std::array colours { 0xffbe3063U, 0xff495dcbU, 0xff30be71U, 0xffe11430U,
                               0xffc3a03fU, 0xffb96643U, 0xff5a3aa6U, 0xff7ca83dU };
@@ -1404,6 +1498,7 @@ void testCustomSampleAndMasterVisualStates(const juce::File& output)
     auto& pad = processor->projectState().kit.pads[0];
     pad.customSamples[0].name = "Speshel Kick.wav";
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     int visibleLayers = 0;
     for (auto* child : editor->getChildren())
         visibleLayers += child->isVisible() && child->getComponentID() == "sample.layer";
@@ -2017,6 +2112,7 @@ void testTogglingNoteRemembersVelocity()
     state.ui.selectedPad = 7;
     state.global.defaultVelocity = 0.8f;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const auto original = state.patterns[0].lanes[0].beats;
     const auto click = visualEvent(*editor, { 150.0f, 335.0f });
     editor->mouseDown(click);
@@ -2043,6 +2139,7 @@ void testFreshNoteUsesDefaultAndKeepsItAfterRecall()
     state.ui.selectedPad = 0;
     state.global.defaultVelocity = 0.45f;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const auto click = visualEvent(*editor, { 236.0f, 266.0f });
     editor->mouseDown(click);
     editor->mouseUp(click);
@@ -2056,6 +2153,7 @@ void testFreshNoteUsesDefaultAndKeepsItAfterRecall()
     editor.reset();
     state.global.defaultVelocity = 0.9f;
     editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     const auto recalledClick = visualEvent(*editor, { 236.0f, 266.0f });
     editor->mouseDown(recalledClick);
     editor->mouseUp(recalledClick);
@@ -2077,6 +2175,7 @@ void testShiftBeatFillOverridesBrushAndRemembersVelocities()
         state.randomizer.selectedSubdivisions = {5};
         state.randomizer.triggerChance = 1.0f;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         editor->keyPressed(juce::KeyPress('5', {}, '5'));
         auto* button = childWithId<juce::TextButton>(*editor, brush);
         check(button != nullptr, "Shift-beat test locates active brush");
@@ -2287,6 +2386,7 @@ void testArrowTransformRequiresClick()
         beat.slices[2].padIndex = 8;
         const auto original = beat;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         const auto event = visualEvent(*editor, { 236.0f, 266.0f });
         editor->mouseDown(event);
         editor->mouseUp(event);
@@ -2520,6 +2620,7 @@ public:
         processor_.projectState().ui.selectedPad = 0;
         processor_.projectState().ui.patternMode = true;
         editor_ = std::make_unique<BeatScholarLinuxEditor>(processor_);
+        editor_->setSize(1280, 720);
         window_.setContentNonOwned(editor_.get(), true);
         window_.setVisible(true);
         window_.toFront(true);
@@ -2865,7 +2966,7 @@ private:
             {
                 // Original main-menu.png: channel, display, theme, then enable.
                 const char* orderedTitles[] = { "Show Preset Dir", "Open Source Libs", "MIDI Channel",
-                                                "MIDI Display", "Dark Mode", "Enable" };
+                                                "MIDI Display", "Dark Mode", "Enable", "User Data" };
                 int previousY = -1;
                 for (const auto* title : orderedTitles)
                 {
@@ -2970,14 +3071,69 @@ private:
                 juce::PopupMenu::dismissAllActiveMenus();
             }
         }
-        else
+        else if (phase_ < 45)
         {
-            const int channel = (phase_ - 29) / 4;
+            const int toggle = (phase_ - 29) / 4;
             const int stage = (phase_ - 29) % 4;
+            const char* titles[] = { "Sequencer", "Sampler", "AUX", "Master" };
+            auto enabled = [&]() -> bool& {
+                auto& global = processor_.projectState().global;
+                if (toggle == 0) return global.sequencerEnabled;
+                if (toggle == 1) return global.samplerEnabled;
+                if (toggle == 2) return global.auxEnabled;
+                return global.masterEnabled;
+            };
+            if (stage == 0)
+            {
+                auto& state = processor_.projectState();
+                enabled() = false;
+                state.patterns[0].name = "Before enable probe";
+                processor_.projectEditor().checkpoint();
+                state.patterns[0].name = "After musical edit";
+                revision_ = processor_.projectEditor().revision();
+                auto* button = childWithId<juce::TextButton>(*editor_, "toolbar.preset");
+                if (button != nullptr) button->onClick();
+            }
+            else if (stage == 1)
+            {
+                auto* menu = juce::Component::getCurrentlyModalComponent();
+                auto* action = menu == nullptr ? nullptr : item(*menu, "Enable");
+                check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
+                      "Main menu opens Enable");
+            }
+            else if (stage == 2)
+            {
+                juce::AccessibilityHandler* action = nullptr;
+                auto& desktop = juce::Desktop::getInstance();
+                for (int i = desktop.getNumComponents(); --i >= 0 && action == nullptr;)
+                    action = item(*desktop.getComponent(i), titles[toggle]);
+                check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
+                      "Enable menu action is reachable: " + juce::String(titles[toggle]));
+            }
+            else
+            {
+                check(enabled(),
+                      "Enable action enables " + juce::String(titles[toggle]));
+                check(processor_.projectEditor().revision() == revision_,
+                      "Enable leaves undo history unchanged: " + juce::String(titles[toggle]));
+                check(processor_.projectEditor().undo()
+                          && processor_.projectState().patterns[0].name == "Before enable probe"
+                          && !enabled(),
+                      "Undo skips Enable and restores the preceding musical snapshot");
+                juce::PopupMenu::dismissAllActiveMenus();
+            }
+        }
+        else if (phase_ < 113)
+        {
+            const int channel = (phase_ - 45) / 4;
+            const int stage = (phase_ - 45) % 4;
             auto& state = processor_.projectState();
             if (stage == 0)
             {
                 previousChannel_ = state.global.midiChannel;
+                state.patterns[0].name = "Before channel probe";
+                processor_.projectEditor().checkpoint();
+                state.patterns[0].name = "After musical edit";
                 revision_ = processor_.projectEditor().revision();
                 auto* button = childWithId<juce::TextButton>(*editor_, "toolbar.preset");
                 if (button != nullptr) button->onClick();
@@ -3020,20 +3176,109 @@ private:
             else
             {
                 check(state.global.midiChannel == channel
-                          && processor_.projectEditor().revision() == revision_ + 1,
-                      "MIDI Channel action records one edit for channel " + juce::String(channel));
-                check(processor_.projectEditor().undo() && state.global.midiChannel == previousChannel_
-                          && processor_.projectEditor().redo() && state.global.midiChannel == channel,
-                      "MIDI Channel selection supports undo and redo");
+                          && processor_.projectEditor().revision() == revision_,
+                      "MIDI Channel action adds no undo step for channel " + juce::String(channel));
+                check(processor_.projectEditor().undo()
+                          && processor_.projectState().patterns[0].name == "Before channel probe",
+                      "Undo after MIDI Channel returns to the preceding musical edit");
+                check(processor_.projectEditor().redo()
+                          && processor_.projectState().patterns[0].name == "After musical edit"
+                          && processor_.projectState().global.midiChannel == channel,
+                      "Redo restores the musical state with its channel selection");
                 juce::PopupMenu::dismissAllActiveMenus();
-                if (channel == 16)
-                {
-                    stopTimer();
-                    window_.setVisible(false);
-                    done_();
-                    return;
-                }
             }
+        }
+        else if (phase_ == 113)
+        {
+            auto* button = childWithId<juce::TextButton>(*editor_, "toolbar.preset");
+            if (button != nullptr) button->onClick();
+        }
+        else if (phase_ == 114)
+        {
+            auto* menu = juce::Component::getCurrentlyModalComponent();
+            auto* action = menu == nullptr ? nullptr : item(*menu, "User Data");
+            check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
+                  "Main menu opens User Data");
+        }
+        else if (phase_ == 115)
+        {
+            juce::AccessibilityHandler* action = nullptr;
+            auto& desktop = juce::Desktop::getInstance();
+            for (int i = desktop.getNumComponents(); --i >= 0 && action == nullptr;)
+            {
+                auto* component = desktop.getComponent(i);
+                action = item(*component, "Import");
+                if (action != nullptr) saveVisual(*component, output_, "user-data-menu.png");
+            }
+            check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
+                  "User Data Import is actionable");
+        }
+        else if (phase_ == 116)
+        {
+            auto* dialog = dynamic_cast<juce::FileChooserDialogBox*>(juce::Component::getCurrentlyModalComponent());
+            check(dialog != nullptr && dialog->getName() == "Save Beat Scholar Data",
+                  "Import opens the reference-titled chooser");
+            if (dialog != nullptr)
+            {
+                saveVisual(*dialog, output_, "user-data-import-chooser.png");
+                dialog->exitModalState(0);
+            }
+        }
+        else if (phase_ == 117)
+        {
+            check(juce::Component::getCurrentlyModalComponent() == nullptr,
+                  "Import cancellation dismisses the chooser");
+        }
+        else if (phase_ == 118)
+        {
+            auto& state = processor_.projectState();
+            state.ui.darkMode = true;
+            state.patterns[0].name = "Before theme probe";
+            processor_.projectEditor().checkpoint();
+            state.patterns[0].name = "After musical edit";
+            revision_ = processor_.projectEditor().revision();
+            auto* button = childWithId<juce::TextButton>(*editor_, "toolbar.preset");
+            if (button != nullptr) button->onClick();
+        }
+        else if (phase_ == 119)
+        {
+            auto* menu = juce::Component::getCurrentlyModalComponent();
+            auto* action = menu == nullptr ? nullptr : item(*menu, "Dark Mode");
+            check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
+                  "Dark Mode menu action is reachable");
+        }
+        else
+        {
+            check(!processor_.projectState().ui.darkMode
+                      && processor_.projectEditor().revision() == revision_,
+                  "Dark Mode changes theme without an undo step");
+            auto& preferences = processor_.projectState().ui;
+            preferences.midiNoteNames = !preferences.midiNoteNames;
+            preferences.midiFlats = !preferences.midiFlats;
+            preferences.middleCOctave = preferences.middleCOctave == 4 ? 3 : 4;
+            const auto expectedPreferences = preferences;
+            check(processor_.projectEditor().undo()
+                      && processor_.projectState().patterns[0].name == "Before theme probe"
+                      && !processor_.projectState().ui.darkMode,
+                  "Musical Undo preserves the selected theme like original");
+            check(processor_.projectState().ui.midiNoteNames == expectedPreferences.midiNoteNames
+                      && processor_.projectState().ui.midiFlats == expectedPreferences.midiFlats
+                      && processor_.projectState().ui.middleCOctave == expectedPreferences.middleCOctave,
+                  "Musical Undo preserves MIDI display preferences like original");
+            processor_.projectState().ui.darkMode = true;
+            check(processor_.projectEditor().redo()
+                      && processor_.projectState().patterns[0].name == "After musical edit"
+                      && processor_.projectState().ui.darkMode,
+                  "Musical Redo preserves the current theme");
+            check(processor_.projectState().ui.midiNoteNames == expectedPreferences.midiNoteNames
+                      && processor_.projectState().ui.midiFlats == expectedPreferences.midiFlats
+                      && processor_.projectState().ui.middleCOctave == expectedPreferences.middleCOctave,
+                  "Musical Redo preserves current MIDI display preferences");
+            juce::PopupMenu::dismissAllActiveMenus();
+            stopTimer();
+            window_.setVisible(false);
+            done_();
+            return;
         }
         ++phase_;
     }
@@ -3587,6 +3832,7 @@ void testKeyboardFocus(const juce::File& output)
     auto laneProcessor = makeProcessorForWrapper(juce::AudioProcessor::wrapperType_Standalone);
     laneProcessor->projectState().patterns[0].lanes = { bsl::LaneState::make(4) };
     auto laneEditor = std::make_unique<BeatScholarLinuxEditor>(*laneProcessor);
+    laneEditor->setSize(1280, 720);
     const std::array<const char*, 3> keys { "Left", "Right", "Down" };
     const std::array<int, 3> keyCodes { juce::KeyPress::leftKey, juce::KeyPress::rightKey, juce::KeyPress::downKey };
     // X11 commands finish before JUCE necessarily receives the events. Let the
@@ -3618,22 +3864,23 @@ void testKeyboardFocus(const juce::File& output)
         juce::Desktop::setMousePosition(content->localPointToGlobal(juce::Point<int>{650, 400}));
         const auto window = juce::String(static_cast<juce::uint64>(
             reinterpret_cast<std::uintptr_t>(parent.getPeer()->getNativeHandle())));
-        juce::ChildProcess command;
-        const bool started = command.start(juce::StringArray { "xdotool", "windowfocus", "--sync", window });
-        check(started && command.waitForProcessToFinish(2000) && command.getExitCode() == 0,
-              "focus editor window only on isolated Xvfb display");
-        waitUntil([&] { return parent.getPeer()->isFocused(); }, [&, content, next] {
+        auto command = std::make_shared<juce::ChildProcess>();
+        const bool started = command->start(juce::StringArray { "xdotool", "windowfocus", "--sync", window });
+        check(started, "start editor focus only on isolated Xvfb display");
+        waitUntil([&, command, started] {
+            return started && !command->isRunning() && command->getExitCode() == 0
+                && parent.getPeer()->isFocused();
+        }, [&, content, next] {
             content->grabKeyboardFocus();
             waitUntil([content] { return content->hasKeyboardFocus(true); }, next,
                       "editor receives isolated keyboard focus");
         }, "X11 delivers focus to the editor peer");
     };
     std::map<juce::String, bool> expectedKeys;
+    juce::StringArray pendingKeyActions;
     const auto sendKey = [&](const char* action, const char* key) {
-        juce::ChildProcess command;
-        const bool started = command.start(juce::StringArray { "xdotool", action, key });
-        check(started && command.waitForProcessToFinish(2000) && command.getExitCode() == 0,
-              "send key only to isolated Xvfb display");
+        pendingKeyActions.add(action);
+        pendingKeyActions.add(key);
         expectedKeys[key] = juce::String(action) == "keydown";
         lastInjectedKey = juce::String(action) + " " + key;
     };
@@ -3643,7 +3890,25 @@ void testKeyboardFocus(const juce::File& output)
     const auto afterInput = [&](std::function<void()> next) {
         const auto uiReady = std::move(pendingUiInput);
         pendingUiInput = nullptr;
-        waitUntil([&, uiReady] {
+        std::shared_ptr<juce::ChildProcess> keyCommand;
+        bool keysStarted = true;
+        if (!pendingKeyActions.isEmpty())
+        {
+            juce::StringArray command { "xdotool" };
+            command.addArray(pendingKeyActions);
+            pendingKeyActions.clear();
+            keyCommand = std::make_shared<juce::ChildProcess>();
+            keysStarted = keyCommand->start(command);
+            check(keysStarted, "start keys only on isolated Xvfb display");
+        }
+        // Keep the message loop dispatching during injection, as for mouse
+        // clicks. Batch adjacent key actions in one child to preserve order.
+        waitUntil([&, uiReady, keyCommand, keysStarted] {
+            if (keyCommand && (!keysStarted || keyCommand->isRunning() || keyCommand->getExitCode() != 0))
+            {
+                inputBarrierDetail = "key injection has not completed: " + lastInjectedKey;
+                return false;
+            }
             // Observe JUCE's delivered state without XQueryPointer. Realtime
             // queries can consume X input into Xlib's queue before the event FD
             // wakes JUCE, stranding the very key this barrier is waiting for.
@@ -3679,6 +3944,7 @@ void testKeyboardFocus(const juce::File& output)
     auto shortcutProcessor = makeProcessorForWrapper(juce::AudioProcessor::wrapperType_VST3);
     shortcutProcessor->projectState().patterns[0].lanes = { bsl::LaneState::make(4) };
     auto shortcutEditor = std::make_unique<BeatScholarLinuxEditor>(*shortcutProcessor);
+    shortcutEditor->setSize(1280, 720);
     struct ClickDeliveryTrace final : juce::MouseListener
     {
         explicit ClickDeliveryTrace(juce::Component& component) : editor(component)
@@ -3731,11 +3997,22 @@ void testKeyboardFocus(const juce::File& output)
         const auto expectedWindow = juce::String(static_cast<juce::int64>(
             reinterpret_cast<std::uintptr_t>(shortcutEditor->getPeer()->getNativeHandle())));
         auto launched = std::make_shared<bool>(false);
-        const auto launch = [&, command, screen, launched] {
-            *launched = command->start(juce::StringArray { "xdotool", "mousemove",
-                juce::String(screen.x), juce::String(screen.y), "click", "1",
-                "getmouselocation", "--shell" });
+        const auto launchClick = [&, command, launched] {
+            *launched = command->start(juce::StringArray { "xdotool", "click", "1",
+                                                          "getmouselocation", "--shell" });
             check(*launched, "start shortcut editor click only on isolated Xvfb display");
+        };
+        const auto launch = [&, screen, launchClick] {
+            auto motion = std::make_shared<juce::ChildProcess>();
+            const bool started = motion->start(juce::StringArray { "xdotool", "mousemove", "--sync",
+                juce::String(screen.x), juce::String(screen.y) });
+            check(started, "start shortcut editor pointer motion only on isolated Xvfb display");
+            // Drain motion on a separate message-loop turn before pressing.
+            // A single xdotool motion/click command can finish before JUCE
+            // dispatches the motion, leaving its click target stale.
+            waitUntil([motion, started] {
+                return started && !motion->isRunning() && motion->getExitCode() == 0;
+            }, launchClick, "X11 pointer motion completes before shortcut click");
         };
         // Deliver the click while JUCE can dispatch X11 events. Blocking its
         // message thread until xdotool exits can strand the input before the
@@ -4788,6 +5065,7 @@ void testMasterResonanceAltReset()
     const auto bytes = bsl::statecodec::encode(state);
     processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* resonance = childWithId<juce::Slider>(*editor, "master.1");
     check(resonance != nullptr && resonance->isVisible(), "master resonance reset control exists");
     if (resonance == nullptr) return;
@@ -4812,6 +5090,7 @@ void testPadResonanceAltReset()
     const auto bytes = bsl::statecodec::encode(state);
     processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* resonance = childWithId<juce::Slider>(*editor, "effect.2");
     check(resonance != nullptr && resonance->isVisible(), "pad resonance reset control exists");
     if (resonance == nullptr) return;
@@ -4859,6 +5138,7 @@ void testPadMixAutomationExposure()
     if (gain && pan && other)
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, "sound.5");
         auto* panSlider = childWithId<juce::Slider>(*editor, "sound.6");
         check(slider && panSlider, "pad mix editor controls exist");
@@ -4899,6 +5179,7 @@ void testPadMixAutomationExposure()
         if (tuning == nullptr) continue;
         processor->projectState().ui.selectedPad = 0;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, fine ? "sound.3" : "sound.2");
         check(slider != nullptr, "pitch automation editor exists");
         if (slider == nullptr) continue;
@@ -4977,6 +5258,7 @@ void testPadFilterAutomation()
               "host filter text entry follows the original range");
         processor->projectState().ui.selectedPad = 0;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, ("effect." + juce::String(static_cast<int>(filter))).toRawUTF8());
         check(slider != nullptr, "filter editor control exists");
         if (slider == nullptr) continue;
@@ -5096,6 +5378,7 @@ void testSharedDistortionAutomation()
     processor->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     check(parameter->getValue() == 0.75f, "shared distortion recalls automated state");
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* slider = childWithId<juce::Slider>(*editor, "effect.9");
     check(slider != nullptr, "shared distortion Gain control exists");
     if (slider == nullptr) return;
@@ -5203,6 +5486,7 @@ void testPadAttackAutomation()
               "pad attack restores host parameter");
     }
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* slider = childWithId<juce::Slider>(*editor, "sound.0");
     auto* attack = processor->parameters().getParameter("pad1Attack");
     check(slider != nullptr && attack != nullptr, "attack automation editor exists");
@@ -5380,6 +5664,7 @@ void testMasterFilterAutomationExposure()
         processor->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         check(parameter->getValue() == 0.75f, "master filter recalls automation");
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, control == 0 ? "master.0" : "master.1");
         check(slider != nullptr, "master filter knob exists");
         if (slider == nullptr) continue;
@@ -5431,6 +5716,20 @@ void testMasterDynamicsAutomationExposure()
                   "master dynamics parses native decimal " + ids[index]);
         }
     }
+    if (auto* compression = processor->parameters().getParameter("masterCompression"))
+    {
+        // Captured original runtime values: rounding to the hundredth grid
+        // also preserves the float multiplication used to construct that grid.
+        for (const auto input : { 0.54f, 0.5431f })
+        {
+            compression->setValueNotifyingHost(input);
+            check(processor->parameters().getRawParameterValue("masterCompression")->load() == 54.0f * 0.01f,
+                  "master compression rounds to captured lower grid point exactly");
+        }
+        compression->setValueNotifyingHost(0.5471f);
+        check(processor->parameters().getRawParameterValue("masterCompression")->load() == 55.0f * 0.01f,
+              "master compression rounds up rather than truncating off-grid input");
+    }
     for (int index = 0; index < 2; ++index)
     {
         auto* parameter = processor->parameters().getParameter(ids[index]);
@@ -5442,6 +5741,7 @@ void testMasterDynamicsAutomationExposure()
         processor->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         check(std::abs(parameter->getValue() - 0.75f) < 1e-7f, "master dynamics recalls automation");
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, index == 0 ? "master.2" : "master.3");
         check(slider != nullptr, "master dynamics control exists");
         if (slider == nullptr) continue;
@@ -5508,6 +5808,7 @@ void testPadAux3AutomationExposure()
           "Aux3 send and route survive state recall");
     processor->projectState().ui.selectedPad = 0;
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* slider = childWithId<juce::Slider>(*editor, "effect.8");
     check(slider != nullptr, "Aux3 knob exists");
     if (slider == nullptr) return;
@@ -5577,6 +5878,7 @@ void testPadAmbienceAutomationExposure()
                   "Ambience sends survive all-pad state recall");
         processor->projectState().ui.selectedPad = 0;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, room ? "effect.7" : "effect.6");
         check(slider != nullptr, "Ambience send knob exists");
         if (slider == nullptr) return;
@@ -5660,7 +5962,24 @@ void testPadDriveAutomation()
     }
     auto* parameter = processor->parameters().getParameter("pad1Drive");
     if (parameter == nullptr) return;
+    check(parameter->convertTo0to1(8.81f) == 0.3980114758014679f,
+          "Audience Drive matches the captured native normalized value");
+    for (const auto [db, normalized] : std::array {
+             std::pair { 4.08f, 0.2501942813396454f },
+             std::pair { 19.74f, 0.7941103577613831f },
+             std::pair { 21.96f, 0.8965911269187927f } })
+        check(parameter->convertTo0to1(db) == normalized,
+              "Drive range matches captured native normalization");
+    // Factory Drive values must survive the parameter's normalized/dB round trip.
+    for (int hundredths = 0; hundredths <= 2400; ++hundredths)
+    {
+        const auto normalized = parameter->convertTo0to1(hundredths / 100.0f);
+        const auto restored = parameter->convertTo0to1(parameter->convertFrom0to1(normalized));
+        check(restored == normalized, "Drive dB grid preserves normalized value");
+    }
+
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* slider = childWithId<juce::Slider>(*editor, "effect.3");
     check(slider != nullptr, "Drive editor control exists");
     if (slider == nullptr) return;
@@ -5716,6 +6035,7 @@ void testPadDynamicsAutomation()
               "host dynamics text entry follows the original range");
         processor->projectState().ui.selectedPad = 0;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* slider = childWithId<juce::Slider>(*editor, ("effect." + juce::String(static_cast<int>(filter + 4))).toRawUTF8());
         check(slider != nullptr, "dynamics editor control exists");
         if (slider == nullptr) continue;
@@ -6111,6 +6431,7 @@ void testHostRecallCancelsStalePatternInteractions()
         auto processor = std::make_unique<BeatScholarLinuxProcessor>();
         processor->projectState().patterns[0].lanes = { bsl::LaneState::make(4) };
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         if (velocityDrag)
             childWithId<juce::TextButton>(*editor, "brush.velocity")->onClick();
         editor->mouseDown(visualEvent(*editor, {196.0f, 306.0f}));
@@ -6136,15 +6457,18 @@ void testRandomizerPanelRecall()
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         childWithId<juce::TextButton>(*editor, "brush.dice")->onClick();
     }
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* random = childWithId<juce::Slider>(*editor, "random.2");
     check(random != nullptr && random->isVisible(), "randomizer panel survives editor reopen");
     juce::MemoryBlock bytes;
     processor->getStateInformation(bytes);
     auto restored = std::make_unique<BeatScholarLinuxProcessor>();
     auto restoredEditor = std::make_unique<BeatScholarLinuxEditor>(*restored);
+    restoredEditor->setSize(1280, 720);
     restored->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     // A keyboard event must synchronize the newly recalled panel immediately.
     restoredEditor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
@@ -6173,6 +6497,7 @@ void testRandomizerInitUndoAndHostRecall(const juce::File& output)
     const auto previous = bsl::statecodec::encodeRandomizerJson(state.randomizer);
     const auto expected = bsl::statecodec::encodeRandomizerJson(bsl::RandomizerSettings::makeInitPreset());
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     childWithId<juce::TextButton>(*editor, "brush.dice")->onClick();
     processor->resetRandomizerToInit();
     editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
@@ -6195,6 +6520,7 @@ void testRandomizerInitUndoAndHostRecall(const juce::File& output)
     auto recalled = std::make_unique<BeatScholarLinuxProcessor>();
     recalled->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto recalledEditor = std::make_unique<BeatScholarLinuxEditor>(*recalled);
+    recalledEditor->setSize(1280, 720);
     checkInit(*recalled, *recalledEditor);
     childWithId<juce::TextButton>(*editor, "toolbar.undo")->onClick();
     check(bsl::statecodec::encodeRandomizerJson(processor->projectState().randomizer) == previous
@@ -6232,6 +6558,7 @@ void testPresetNamesSurviveEditorAndHostRecall(const juce::File& output)
     };
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         checkNames(*editor);
     }
     juce::MemoryBlock bytes;
@@ -6239,12 +6566,14 @@ void testPresetNamesSurviveEditorAndHostRecall(const juce::File& output)
     auto restored = std::make_unique<BeatScholarLinuxProcessor>();
     restored->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*restored);
+    editor->setSize(1280, 720);
     checkNames(*editor);
     // A host state must retain a useful name even when its external preset file
     // is no longer present; all playable state is already embedded.
     check(preset.deleteFile(), "remove only the test-owned external preset fixture");
     editor.reset();
     editor = std::make_unique<BeatScholarLinuxEditor>(*restored);
+    editor->setSize(1280, 720);
     checkNames(*editor);
     check(restored->saveKitFile(kitB) && restored->loadKitFile(kitA)
           && restored->loadKitFile(kitB), "load second named kit for undo");
@@ -6257,6 +6586,7 @@ void testOpenSourceLicenses(const juce::File& output)
 {
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* window = BeatScholarLinuxEditorTestAccess::showLicenses(*editor);
     check(window != nullptr && window->isVisible(), "license window opens");
     if (window == nullptr) return;
@@ -6287,13 +6617,27 @@ void testOpenSourceLicenses(const juce::File& output)
     check(links.size() == 3 && back != nullptr && text != nullptr,
           "all shipped dependency notice controls exist");
     if (links.size() != 3 || back == nullptr || text == nullptr) return;
+    const auto logPath = juce::SystemStats::getEnvironmentVariable("BSL_TEST_OPEN_LOG", "");
+    if (logPath.isNotEmpty()) // Never launch a real browser outside the isolated runner.
+    {
+        const juce::File log(logPath);
+        log.deleteFile();
+        links[0]->onClick();
+        for (int attempt = 0; attempt < 100 && !log.existsAsFile(); ++attempt)
+            juce::Thread::sleep(10);
+        check(log.loadFileAsString().trim() == "https://juce.com/legal/juce-8-licence/",
+              "JUCE License dispatches this build's licence URL to the browser");
+        check(!text->isVisible() && links[0]->isVisible(),
+              "browser dispatch leaves the original-style license list open");
+        capture("open-source-licenses-after-link.png");
+    }
     const std::array<juce::String, 3> expected { "JUCE", "MIT License", "SIL OPEN FONT LICENSE" };
-    for (std::size_t i = 0; i < links.size(); ++i)
+    for (std::size_t i = 1; i < links.size(); ++i)
     {
         links[i]->onClick();
         check(text->isVisible() && text->isReadOnly() && text->getText().contains(expected[i])
               && text->getText().length() > 500, "license link opens its complete bundled notice");
-        if (i == 0) capture("open-source-license-text.png");
+        if (i == 1) capture("open-source-license-text.png");
         back->onClick();
         check(!text->isVisible() && links[i]->isVisible(), "return to license list");
     }
@@ -6356,6 +6700,7 @@ void testLegacyPresetKitIdentity(const juce::File& output)
     auto recalled = std::make_unique<BeatScholarLinuxProcessor>();
     recalled->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*recalled);
+    editor->setSize(1280, 720);
     auto* menu = childWithId<juce::TextButton>(*editor, "kit.menu");
     check(menu != nullptr && menu->getButtonText() == "Tutorial Kit",
           "resolved legacy kit header survives host recall");
@@ -6424,6 +6769,7 @@ void testContentNavigationSkipsMalformedFiles(const juce::File& output)
                   && middle.replaceWithText("not valid JSON") && tail.replaceWithText("not valid JSON"),
               "write valid and malformed content navigation fixtures");
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         const auto navigate = [&](bool forward) {
             const auto title = juce::String(forward ? "Next " : "Previous ") + content.title;
             juce::TextButton* arrow = nullptr;
@@ -6471,6 +6817,7 @@ void testRandomizerVelocityEndpointsStayVisibleAndOrdered()
 {
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     childWithId<juce::TextButton>(*editor, "brush.dice")->onClick();
     auto* minimum = childWithId<juce::Slider>(*editor, "random.2");
     auto* maximum = childWithId<juce::Slider>(*editor, "random.3");
@@ -6570,6 +6917,143 @@ void testTutorialRandomizerNumericUnits(const juce::File& output)
     }
 }
 
+void testGainNumericDecibels(const juce::File& output)
+{
+    for (const bool padLevel : { false, true })
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                                juce::AudioProcessor::wrapperType_VST3 })
+    for (const int width : { 960, 1280 })
+    {
+        auto processor = makeProcessorForWrapper(wrapper);
+        auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(width, width * 9 / 16);
+        const juce::String label = padLevel ? "Pad Level" : "Master";
+        // A parentless snapshot cannot take keyboard focus and paints the
+        // numeric entry with JUCE's inactive outline and selection colours.
+        juce::DocumentWindow window("Gain numeric reference", juce::Colours::black,
+                                    juce::DocumentWindow::closeButton);
+        window.setContentNonOwned(editor.get(), true);
+        window.setVisible(true);
+        window.toFront(true);
+        auto* control = childWithId<juce::Slider>(*editor, padLevel ? "sound.5" : "master.4");
+        auto* entry = childWithId<juce::TextEditor>(*editor, "control.value");
+        auto* raw = processor->parameters().getRawParameterValue(padLevel ? "pad1Gain" : "masterGain");
+        const auto openEntry = [&] {
+            editor->mouseDoubleClick(visualEvent(*editor, control->getBounds().getCentre().toFloat()));
+            check(entry->isVisible(), label + " double-click opens numeric entry");
+            check(entry->hasKeyboardFocus(false), label + " numeric capture has keyboard focus");
+        };
+        const auto typeGain = [&](const juce::String& text, float expected) {
+            entry->selectAll();
+            entry->insertTextAtCaret(text);
+            entry->onReturnKey();
+            check(!entry->isVisible(), label + " valid dB entry closes the editor");
+            check(std::abs(control->getValue() - expected) < 1e-6
+                      && std::abs((padLevel ? processor->projectState().kit.pads[0].gain
+                                            : processor->projectState().master.gain) - expected) < 1e-6f
+                      && std::abs(raw->load() - expected) < 1e-6f,
+                  label + " numeric dB reaches the slider, project and host as linear gain");
+        };
+        openEntry();
+        check(entry->getText() == "0.00 dB", label + " unity displays 0.00 dB");
+        if (padLevel)
+        {
+            const auto expectedBounds = juce::Rectangle<float>(987.0f, 530.0f, 79.0f, 40.0f)
+                                            * (static_cast<float>(width) / 1280.0f);
+            const auto actualBounds = editor->getLocalArea(entry, entry->getLocalBounds().toFloat());
+            check(std::abs(actualBounds.getX() - expectedBounds.getX()) < 0.001f
+                      && std::abs(actualBounds.getY() - expectedBounds.getY()) < 0.001f
+                      && std::abs(actualBounds.getWidth() - expectedBounds.getWidth()) < 0.001f
+                      && std::abs(actualBounds.getHeight() - expectedBounds.getHeight()) < 0.001f
+                      && entry->getJustificationType() == juce::Justification::centred,
+                  "Pad Level entry preserves captured fractional geometry above its label at both sizes");
+        }
+        entry->onReturnKey();
+        check(!entry->isVisible() && raw->load() == 1.0f,
+              label + " Return accepts the unchanged value including its dB suffix");
+        openEntry();
+        typeGain("-6", 0.5011872053146362f);
+        openEntry();
+        check(entry->getText() == "-6.00 dB", label + " negative gain displays decibels");
+        if (padLevel)
+        {
+            juce::MemoryBlock saved;
+            processor->getStateInformation(saved);
+            auto restored = makeProcessorForWrapper(wrapper);
+            restored->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            auto restoredEditor = std::make_unique<BeatScholarLinuxEditor>(*restored);
+            restoredEditor->setSize(width, width * 9 / 16);
+            restoredEditor->setVisible(true);
+            auto* restoredControl = childWithId<juce::Slider>(*restoredEditor, "sound.5");
+            auto* restoredEntry = childWithId<juce::TextEditor>(*restoredEditor, "control.value");
+            check(std::abs(restored->projectState().kit.pads[0].gain - 0.5011872053146362f) < 1e-6f
+                      && std::abs(restored->parameters().getRawParameterValue("pad1Gain")->load()
+                                  - 0.5011872053146362f) < 1e-6f
+                      && std::abs(restoredControl->getValue() - 0.5011872053146362f) < 1e-6,
+                  "Pad Level recall preserves linear gain in model, host and slider");
+            restoredEditor->mouseDoubleClick(visualEvent(
+                *restoredEditor, restoredControl->getBounds().getCentre().toFloat()));
+            check(restoredEntry->isVisible() && restoredEntry->getText() == "-6.00 dB",
+                  "Pad Level recall displays the saved gain in decibels");
+            restoredEntry->onEscapeKey();
+        }
+        for (const auto* invalid : { "", "--6", "1e999", "2%" })
+        {
+            entry->setText(invalid);
+            entry->onReturnKey();
+            check(entry->isVisible() && std::abs(raw->load() - 0.5011872053146362f) < 1e-6f,
+                  label + " invalid entry leaves its value unchanged and stays editable");
+        }
+        typeGain("0 dB", 1.0f);
+        openEntry();
+        typeGain("+6 DB", 1.9952623844146729f);
+        openEntry();
+        check(entry->getText() == "6.00 dB", label + " maximum displays 6.00 dB");
+        typeGain("-100", 0.0f);
+        openEntry();
+        check(entry->getText() == "-100.00 dB", label + " minimum displays -100.00 dB");
+        typeGain("0", 1.0f);
+        openEntry();
+        const auto filename = juce::String(wrapper == juce::AudioProcessor::wrapperType_Standalone
+                                               ? "standalone-" : "vst3-")
+                              + juce::String(width) + (padLevel ? "-pad-numeric.png" : "-master-numeric.png");
+        saveVisual(*editor, output, filename.toRawUTF8());
+        entry->onEscapeKey();
+        if (padLevel)
+        {
+            processor->projectState().ui.darkMode = true;
+            childWithId<juce::TextButton>(*editor, "brush.drum")->onClick();
+            openEntry();
+            const auto darkFilename = filename.replace("-numeric.png", "-numeric-dark.png");
+            check(entry->createComponentSnapshot(entry->getLocalBounds()).getPixelAt(4, 4)
+                      == juce::Colour(0xff0f0f0f),
+                  "dark Pad Level entry paints the captured panel background");
+            check(entry->findColour(juce::CaretComponent::caretColourId) == juce::Colours::white,
+                  "dark Pad Level entry uses the original white caret");
+            saveVisual(*editor, output, darkFilename.toRawUTF8());
+            entry->onEscapeKey();
+            childWithId<juce::TextButton>(*editor, "brush.dice")->onClick();
+            auto* randomControl = childWithId<juce::Slider>(*editor, "random.5");
+            check(randomControl != nullptr && !randomControl->textFromValueFunction
+                      && !randomControl->valueFromTextFunction,
+                  "switching to Randomizer clears the reused Pad Level dB converters");
+            // random.5 is the hidden, reused Pad Level slot. Open the visible
+            // Trigger Chance field to exercise normal Randomizer numeric entry.
+            auto* randomChance = childWithId<juce::Slider>(*editor, "random.0");
+            editor->mouseDoubleClick(visualEvent(*editor, randomChance->getBounds().getCentre().toFloat()));
+            check(entry->isVisible() && !entry->isColourSpecified(juce::CaretComponent::caretColourId)
+                      && !entry->isTransformed(),
+                  "Randomizer numeric entry restores its inherited caret colour and untransformed bounds");
+            entry->onEscapeKey();
+            childWithId<juce::TextButton>(*editor, "brush.drum")->onClick();
+            openEntry();
+            check(entry->getText() == "0.00 dB", "returning to sound restores Pad Level dB entry");
+            entry->onEscapeKey();
+        }
+        window.clearContentComponent();
+    }
+}
+
 void testMasterGainReportsHostGestures()
 {
     struct Listener final : juce::AudioProcessorParameter::Listener
@@ -6581,6 +7065,7 @@ void testMasterGainReportsHostGestures()
     } listener;
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* parameter = processor->parameters().getParameter("masterGain");
     auto* control = childWithId<juce::Slider>(*editor, "master.4");
     check(std::abs(control->valueToProportionOfLength(1.0) - 0.79370051622391) < 1e-6,
@@ -6621,6 +7106,7 @@ void testLegacyAttackFallbackRemainsAudibleAfterEditing()
     const auto bytes = bsl::statecodec::encode(state);
     processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* attack = childWithId<juce::Slider>(*editor, "sound.0");
     auto* pan = childWithId<juce::Slider>(*editor, "sound.6");
     check(attack != nullptr && pan != nullptr, "legacy attack and pan controls exist");
@@ -6636,29 +7122,46 @@ void testLegacyAttackFallbackRemainsAudibleAfterEditing()
 
 void testDefaultVelocityDragUndo()
 {
-    auto processor = std::make_unique<BeatScholarLinuxProcessor>();
-    auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
-    auto* velocity = childWithId<juce::Slider>(*editor, "toolbar.velocity");
-    auto* undo = childWithId<juce::TextButton>(*editor, "toolbar.undo");
-    check(velocity != nullptr && undo != nullptr, "default velocity and undo controls exist");
-    if (velocity == nullptr || undo == nullptr) return;
-    const auto before = processor->projectState().global.defaultVelocity;
-    if (velocity->onDragStart) velocity->onDragStart();
-    velocity->setValue(60, juce::sendNotificationSync);
-    velocity->setValue(40, juce::sendNotificationSync);
-    velocity->setValue(20, juce::sendNotificationSync);
-    if (velocity->onDragEnd) velocity->onDragEnd();
-    undo->onClick();
-    check(std::abs(processor->projectState().global.defaultVelocity - before) < 1e-6f
-          && std::abs(velocity->getValue() - std::round(before * 127.0)) < 1e-5,
-          "one undo restores the complete default-velocity drag and its displayed value");
-    check(!processor->projectEditor().canUndo(), "default-velocity drag owns exactly one undo step");
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+    for (const int width : { 960, 1280 })
+    {
+        auto processor = makeProcessorForWrapper(wrapper);
+        auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(width, width * 9 / 16);
+        auto* velocity = childWithId<juce::Slider>(*editor, "toolbar.velocity");
+        auto* undo = childWithId<juce::TextButton>(*editor, "toolbar.undo");
+        check(velocity != nullptr && undo != nullptr, "default velocity and undo controls exist");
+        if (velocity == nullptr || undo == nullptr) continue;
+        const auto before = processor->projectState().global.defaultVelocity;
+        const auto start = juce::Point<float>(velocity->getPositionOfValue(velocity->getValue()),
+                                            velocity->getHeight() * 0.5f);
+        const auto down = visualEvent(*editor, velocity->getPosition().toFloat() + start)
+            .getEventRelativeTo(velocity);
+        velocity->mouseDown(down);
+        const auto first = down.withNewPosition(start - juce::Point<float>(width * 0.01f, 0.0f));
+        velocity->mouseDrag(first);
+        const auto intermediate = velocity->getValue();
+        const auto last = down.withNewPosition(start - juce::Point<float>(width * 0.02f, 0.0f));
+        velocity->mouseDrag(last);
+        check(intermediate < std::round(before * 127.0) && velocity->getValue() < intermediate,
+              "manual toolbar velocity gesture responds to successive pointer drag positions");
+        check(std::abs(processor->projectState().global.defaultVelocity - velocity->getValue() / 127.0) < 1e-6,
+              "real velocity mouse drag publishes its displayed MIDI value to the model");
+        velocity->mouseUp(last);
+        undo->onClick();
+        check(std::abs(processor->projectState().global.defaultVelocity - before) < 1e-6f
+              && std::abs(velocity->getValue() - std::round(before * 127.0)) < 1e-5,
+              "one undo restores the complete default-velocity drag and its displayed value");
+        check(!processor->projectEditor().canUndo(), "default-velocity drag owns exactly one undo step");
+    }
 }
 
 void testAutonomousManualRegressions()
 {
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* gain = childWithId<juce::Slider>(*editor, "master.4");
     check(gain != nullptr && std::abs(gain->getMaximum() - 1.9952623844146729) < 1e-6,
           "master fader matches the measured original +6 dB maximum");
@@ -6822,6 +7325,7 @@ void testMainAndKitInitContract(const juce::File& output)
           "Unlocked Main Init resets kit identity and parameters");
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         saveVisual(*editor, output, "main-init.png");
     }
 
@@ -6970,6 +7474,7 @@ void testSampleUndoRestoresAudibleData(const juce::File& output)
     processor->prepareToPlay(48000, 257);
     settleMainGain(*processor, 257);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* undo = childWithId<juce::TextButton>(*editor, "toolbar.undo");
     auto* redo = childWithId<juce::TextButton>(*editor, "toolbar.redo");
     check(undo && redo, "sample undo controls exist");
@@ -7251,8 +7756,8 @@ void testTutorialPatternAddTile(const juce::File& output)
                   && add->getY() < 250 * scale,
               "view switch immediately places plus below the single pattern");
         check(std::abs(add->getY() - 205 * scale) <= 1
-                  && std::abs(add->getHeight() - 62 * scale) <= 1,
-              "single-pattern add tile matches tutorial position and height");
+                  && std::abs(add->getHeight() - 64 * scale) <= 1,
+              "single-pattern add tile matches captured original position and height");
         check(editor.getComponentAt(add->getBounds().getCentre()) == add,
               "moved plus tile owns its visible click target");
         saveVisual(editor, output, ("pattern-add-one-" + std::to_string(width) + ".png").c_str());
@@ -7272,8 +7777,8 @@ void testTutorialPatternAddTile(const juce::File& output)
         editor.setSize(width, width * 720 / 1280);
         const float scale = float(width) / 1280.0f;
         check(std::abs(add->getY() - 287 * scale) <= 2
-                  && std::abs(add->getHeight() - 62 * scale) <= 1,
-              "two-pattern add tile matches tutorial position and height");
+                  && std::abs(add->getHeight() - 64 * scale) <= 1,
+              "two-pattern add tile matches captured original position and height");
         const auto clickCard = [&](float y) {
             const auto event = visualEvent(editor, juce::Point<float>(1210, y) * scale);
             editor.mouseDown(event); editor.mouseUp(event);
@@ -7309,7 +7814,7 @@ void testTutorialPatternAddTile(const juce::File& output)
     {
         click(add);
         if (state.patterns.size() == 3)
-            check(add->getY() == 369 && add->getHeight() == 62,
+            check(add->getY() == 369 && add->getHeight() == 64,
                   "third pattern and add tile fit before compact overflow layout");
     }
     check(state.patterns.size() == 12 && add->getY() == 456,
@@ -7481,10 +7986,55 @@ void captureFactoryGlyphReference(const juce::File& output)
                 auto* button = childWithId<juce::TextButton>(editor, "pad." + juce::String(pad));
                 check(button != nullptr && button->getToggleState(),
                       "factory glyph capture selects its requested pad");
+                auto* attack = childWithId<juce::Slider>(editor, "sound.0");
+                check(attack != nullptr, "reference Attack dial exists");
+                if (attack != nullptr)
+                {
+                    const auto angles = attack->getRotaryParameters();
+                    check(std::abs(angles.startAngleRadians - juce::MathConstants<float>::pi * 4.0f / 3.0f) < 0.001f
+                          && std::abs(angles.endAngleRadians - juce::MathConstants<float>::pi * 8.0f / 3.0f) < 0.001f,
+                          "reference dial endpoints use the original 240 degree sweep");
+                }
                 const auto name = juce::String(wrapper == juce::AudioProcessor::wrapperType_Standalone
                                                    ? "standalone-" : "vst3-")
                                 + juce::String(width) + "-pad-"
                                 + juce::String(pad).paddedLeft('0', 2) + ".png";
+                saveVisual(editor, output, name.toRawUTF8());
+                if (pad == 0)
+                {
+                    auto* mono = childWithId<juce::TextButton>(editor, "sample.mono");
+                    check(mono != nullptr, "MONO reference control exists");
+                    if (mono != nullptr)
+                        for (const bool active : { false, true })
+                        {
+                            mono->setToggleState(active, juce::dontSendNotification);
+                            const auto toggleName = name.dropLastCharacters(4)
+                                + (active ? "-mono-on.png" : "-mono-off.png");
+                            saveVisual(editor, output, toggleName.toRawUTF8());
+                        }
+                }
+            }
+}
+
+void captureDarkThemeReference(const juce::File& output, bool patterns = true)
+{
+    // Paired original Init captures: three empty lanes and either sidebar;
+    // switching only the theme exposes theme-specific action glyphs.
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+        for (const int width : { 960, 1280 })
+            for (const bool dark : { true, false })
+            {
+                auto processor = makeProcessorForWrapper(wrapper);
+                processor->projectState() = bsl::ProjectState::makeMainInit();
+                processor->projectState().ui.darkMode = dark;
+                processor->projectState().ui.patternMode = patterns;
+                BeatScholarLinuxEditor editor(*processor);
+                editor.setSize(width, width * 720 / 1280);
+                const auto name = juce::String(wrapper == juce::AudioProcessor::wrapperType_Standalone
+                                                   ? "standalone-" : "vst3-")
+                                + juce::String(width) + (patterns ? "" : "-bars")
+                                + (dark ? "-dark.png" : "-light.png");
                 saveVisual(editor, output, name.toRawUTF8());
             }
 }
@@ -7549,9 +8099,13 @@ void testOriginalLowerPanelFrames(const juce::File& output)
         {
             auto processor = makeProcessorForWrapper(wrapper);
             processor->projectState() = bsl::ProjectState::makeMainInit();
+            processor->projectState().master.gain = 1.0f; // Controlled 0.00 dB reference.
             BeatScholarLinuxEditor editor(*processor);
             editor.setSize(width, width * 720 / 1280);
             const float scale = float(width) / 1280.0f;
+            auto* masterGain = childWithId<juce::Slider>(editor, "master.4");
+            check(masterGain != nullptr && std::abs(masterGain->getValue() - 1.0) < 1.0e-6,
+                  "lower-panel reference captures Master at 0.00 dB");
             for (int row = 0; row < 2; ++row)
                 for (int column = 0; column < 8; ++column)
                 {
@@ -7810,6 +8364,49 @@ void testOriginalLowerPanelFrames(const juce::File& output)
                 + juce::String(width));
             folder.createDirectory();
             saveVisual(editor, folder, "lower-panel.png");
+            if (masterGain != nullptr)
+            {
+                const auto checkMasterThumb = [&](int expectedTop, int expectedBottom) {
+                    const auto frame = editor.createComponentSnapshot(editor.getLocalBounds());
+                    int left = width, top = frame.getHeight(), right = -1, bottom = -1;
+                    const auto scan = width == 960 ? juce::Rectangle<int>(911, 448, 37, 87)
+                                                   : juce::Rectangle<int>(1214, 598, 50, 118);
+                    for (int y = scan.getY(); y < scan.getBottom(); ++y)
+                        for (int x = scan.getX(); x < scan.getRight(); ++x)
+                            if (frame.getPixelAt(x, y) == juce::Colour(0xffd7dbf6U))
+                            {
+                                left = std::min(left, x); right = std::max(right, x + 1);
+                                top = std::min(top, y); bottom = std::max(bottom, y + 1);
+                            }
+                    check(left == (width == 960 ? 918 : 1224)
+                              && right == (width == 960 ? 940 : 1253)
+                              && std::abs(top - expectedTop) <= 1
+                              && std::abs(bottom - expectedBottom) <= 1
+                              && std::abs((top + bottom) * 0.5f
+                                          - (expectedTop + expectedBottom) * 0.5f) <= 0.5f,
+                          "Master thumb matches controlled original gain bounds within raster tolerance"
+                              " actual=" + juce::String(left) + "," + juce::String(top)
+                              + ".." + juce::String(right) + "," + juce::String(bottom));
+                };
+                checkMasterThumb(width == 960 ? 471 : 628, width == 960 ? 477 : 636); // 0.00 dB.
+                masterGain->setValue(masterGain->getMinimum(), juce::dontSendNotification);
+                checkMasterThumb(width == 960 ? 522 : 696, width == 960 ? 528 : 705); // -100.00 dB.
+                const auto minimumFrame = editor.createComponentSnapshot(editor.getLocalBounds());
+                const int centreX = width == 960 ? 929 : 1238;
+                const int lastSolidY = width == 960 ? 527 : 704;
+                const auto solid = juce::Colour(0xffd7dbf6U);
+                check(minimumFrame.getPixelAt(centreX, lastSolidY) == solid,
+                      "Master minimum retains the original last solid interior row");
+                const auto edge = minimumFrame.getPixelAt(centreX, lastSolidY + 1);
+                const auto background = minimumFrame.getPixelAt(centreX, lastSolidY + 2);
+                check(width == 960 ? edge != solid && edge != background : edge == background,
+                      "Master minimum lower edge is partial at 960 and clear at 1280");
+                saveVisual(editor, folder, "master-minimum.png");
+                masterGain->setValue(masterGain->getMaximum(), juce::dontSendNotification);
+                checkMasterThumb(width == 960 ? 457 : 610, width == 960 ? 464 : 618); // +6.00 dB.
+                saveVisual(editor, folder, "master-maximum.png");
+                masterGain->setValue(1.0, juce::dontSendNotification);
+            }
         }
 }
 
@@ -8015,6 +8612,7 @@ void testZoomButtonsAndScrollRails(const juce::File& output)
     state.patterns[0].lanes = { bsl::LaneState::make(4), bsl::LaneState::make(4) };
     state.ui.selectedPad = 15;
     BeatScholarLinuxEditor editor(*processor);
+    editor.setSize(1280, 720);
     const auto beforeScroll = editor.createComponentSnapshot(editor.getLocalBounds());
     const auto click = [&](float x, float y) {
         auto event = visualEvent(editor, { x, y });
@@ -8186,6 +8784,7 @@ void testCommandDragPansBlankGrid(const juce::File& output)
     state.patterns[0].lanes[0].beats[0].setSubdivision(3);
     state.ui.selectedPad = 15;
     BeatScholarLinuxEditor editor(*processor);
+    editor.setSize(1280, 720);
     const auto click = [&](float x, float y) {
         auto event = visualEvent(editor, { x, y });
         editor.mouseDown(event); editor.mouseUp(event);
@@ -8360,6 +8959,7 @@ void testDocumentedNumericEntry(const juce::File& output)
 {
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     auto* control = childWithId<juce::Slider>(*editor, "sound.0");
     check(control != nullptr, "numeric-entry control exists");
@@ -8518,6 +9118,7 @@ void testLaneContextMenuDoesNotEdit()
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     processor->projectState().patterns[0].lanes = { bsl::LaneState::make(4) };
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     const auto addLanePopup = visualEvent(*editor, { 30.0f, 80.0f }, juce::ModifierKeys::rightButtonModifier);
     editor->mouseDown(addLanePopup);
@@ -8542,6 +9143,7 @@ void testMasterUndoPreservesHostAutomation()
 {
     auto processor = std::make_unique<BeatScholarLinuxProcessor>();
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     auto* gain = childWithId<juce::Slider>(*editor, "master.4");
     auto* undo = childWithId<juce::TextButton>(*editor, "toolbar.undo");
     auto* redo = childWithId<juce::TextButton>(*editor, "toolbar.redo");
@@ -8644,6 +9246,7 @@ void testFunctionalRepairs(const juce::File& output)
         if (wrapper == juce::AudioProcessor::wrapperType_Standalone)
         {
             auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+            editor->setSize(1280, 720);
             saveVisual(*editor, output, "startup-preset.png");
         }
     }
@@ -8847,6 +9450,7 @@ void testKitAuditionToggleAcrossTransports(const juce::File& output)
         settleMainGain(*processor, 256);
         check(processor->isTransportPlaying() == playing, "audition fixture has expected transport state");
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         auto* toggle = childWithId<juce::TextButton>(*editor, "kit.audition");
         auto* pad = childWithId<juce::TextButton>(*editor, "pad.1");
         check(toggle != nullptr && pad != nullptr, "Kit exposes audition toggle and pad");
@@ -8885,6 +9489,100 @@ void testKitAuditionToggleAcrossTransports(const juce::File& output)
     }
 }
 
+void testSelectedPadSoloMutePointerAudio(const juce::File& output)
+{
+    // Manual p16: Sounds Module S/M applies to the selected drum. Exercise
+    // pointer input through the editor and the published processor snapshot.
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+    for (const int width : { 960, 1280 })
+    {
+        auto processor = makeProcessorForWrapper(wrapper);
+        auto state = makeBypassTestProject(1);
+        state.ui.selectedPad = 1;
+        state.global.auxEnabled = false;
+        state.global.masterEnabled = false;
+        const auto bytes = bsl::statecodec::encode(state);
+        processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
+        processor->disableNonMainBuses();
+        processor->setRateAndBufferSizeDetails(48000, 256);
+        processor->prepareToPlay(48000, 256);
+        settleMainGain(*processor, 256);
+        auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(width, width * 9 / 16);
+        editor->setVisible(true);
+        juce::TextButton* solo = nullptr;
+        juce::TextButton* mute = nullptr;
+        for (auto* child : editor->getChildren())
+            if (auto* button = dynamic_cast<juce::TextButton*>(child))
+            {
+                if (button->getButtonText() == "S") solo = button;
+                if (button->getButtonText() == "M") mute = button;
+            }
+        auto* padZero = childWithId<juce::TextButton>(*editor, "pad.0");
+        auto* padOne = childWithId<juce::TextButton>(*editor, "pad.1");
+        check(solo != nullptr && mute != nullptr && padZero != nullptr && padOne != nullptr,
+              "selected drum exposes Solo, Mute and both fixture pad controls");
+        if (solo == nullptr || mute == nullptr || padZero == nullptr || padOne == nullptr)
+        {
+            editor.reset();
+            processor->releaseResources();
+            continue;
+        }
+        const auto click = [&](juce::TextButton* button) {
+            check(editor->getComponentAt(button->getBounds().getCentre()) == button,
+                  "selected drum control is visible and reachable by pointer");
+            const auto event = visualEvent(*editor, button->getBounds().getCentre().toFloat())
+                .getEventRelativeTo(button);
+            static_cast<juce::Component*>(button)->mouseDown(event);
+            static_cast<juce::Component*>(button)->mouseUp(event);
+            BeatScholarLinuxEditorTestAccess::tick(*editor);
+        };
+        const auto audible = [&](int note) {
+            juce::AudioBuffer<float> audio(processor->getTotalNumOutputChannels(), 256);
+            audio.clear();
+            juce::MidiBuffer midi;
+            // Remove previous fixture voices before each independent note probe.
+            midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100)), 1);
+            processor->processBlock(audio, midi);
+            return audio.getMagnitude(0, audio.getNumSamples()) > 0.001f;
+        };
+        const auto name = juce::String(wrapper == juce::AudioProcessor::wrapperType_Standalone
+                                          ? "standalone-" : "vst3-") + juce::String(width);
+        check(audible(36) && audible(38), "both synthetic fixture pads sound before S/M edits");
+        click(solo);
+        check(solo->getToggleState() && processor->projectState().kit.pads[1].solo
+                  && !processor->projectState().kit.pads[0].solo,
+              "Solo pointer click changes only the selected drum and its indicator");
+        check(!audible(36) && audible(38), "Solo pointer edit suppresses only the other pad's audio");
+        saveVisual(*editor, output, (name + "-solo.png").toRawUTF8());
+        click(solo);
+        check(!solo->getToggleState() && !processor->projectState().kit.pads[1].solo
+                  && audible(36) && audible(38),
+              "second Solo click restores both pads' audio");
+        click(mute);
+        check(mute->getToggleState() && processor->projectState().kit.pads[1].muted
+                  && !processor->projectState().kit.pads[0].muted,
+              "Mute pointer click changes only the selected drum and its indicator");
+        check(audible(36) && !audible(38), "Mute pointer edit suppresses only the selected pad's audio");
+        saveVisual(*editor, output, (name + "-mute.png").toRawUTF8());
+        click(padZero);
+        check(processor->projectState().ui.selectedPad == 0 && !solo->getToggleState()
+                  && !mute->getToggleState() && processor->projectState().kit.pads[1].muted,
+              "selecting another drum refreshes S/M without changing the muted drum");
+        click(padOne);
+        check(processor->projectState().ui.selectedPad == 1 && mute->getToggleState(),
+              "returning to the muted drum restores its Mute indicator");
+        click(mute);
+        check(!mute->getToggleState() && !processor->projectState().kit.pads[1].muted
+                  && audible(36) && audible(38),
+              "second Mute click restores both pads' audio");
+        editor.reset();
+        processor->releaseResources();
+    }
+}
+
 void testStandaloneTransportIgnoresDeviceClock(const juce::File& output)
 {
     struct DeviceClock final : juce::AudioPlayHead
@@ -8909,6 +9607,7 @@ void testStandaloneTransportIgnoresDeviceClock(const juce::File& output)
     processor->prepareToPlay(48000, 480);
     processor->setPlayHead(&clock);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     auto* play = childWithId<juce::TextButton>(*editor, "toolbar.play");
     auto* stop = childWithId<juce::TextButton>(*editor, "toolbar.stop");
@@ -8992,6 +9691,36 @@ void testStandaloneTransportIgnoresDeviceClock(const juce::File& output)
         if (entry != nullptr) entry->onEscapeKey();
     }
     processor->setPlayHead(nullptr);
+    processor->releaseResources();
+}
+
+void testStandaloneClockKeepsExactBeatBoundaries()
+{
+    auto processor = makeProcessorForWrapper(juce::AudioProcessor::wrapperType_Standalone);
+    auto state = bsl::ProjectState::makeDefault();
+    state.global.samplerEnabled = false;
+    state.global.beatsPerMinute = 100.0;
+    state.patterns[0].lanes = { bsl::LaneState::make(4) };
+    for (auto& beat : state.patterns[0].lanes[0].beats)
+        beat = bsl::BeatState::withSubdivision(1, 0, 0.8f);
+    const auto bytes = bsl::statecodec::encode(state);
+    processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
+    processor->setRateAndBufferSizeDetails(48000, 64);
+    processor->prepareToPlay(48000, 64);
+    processor->playStandalone();
+    juce::AudioBuffer<float> audio(2, 64);
+    juce::MidiBuffer midi;
+    std::vector<int> onsets;
+    for (int block = 0; block < 2251; ++block)
+    {
+        midi.clear();
+        processor->processBlock(audio, midi);
+        for (const auto event : midi)
+            if (event.getMessage().isNoteOn())
+                onsets.push_back(block * 64 + event.samplePosition);
+    }
+    check(onsets == std::vector<int>{ 0, 28800, 57600, 86400, 115200, 144000 },
+          "standalone clock keeps exact 100 BPM beat boundaries across pattern wraps");
     processor->releaseResources();
 }
 
@@ -9125,6 +9854,7 @@ void testHostedTransportRemainsHostControlled(const juce::File& output)
     processor->prepareToPlay(48000, 480);
     processor->setPlayHead(&clock);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     auto* play = childWithId<juce::TextButton>(*editor, "toolbar.play");
     auto* pause = childWithId<juce::TextButton>(*editor, "toolbar.pause");
@@ -9243,6 +9973,7 @@ void testReferenceToolbarLayout(const juce::File& output)
 {
     auto processor = makeProcessorForWrapper(juce::AudioProcessor::wrapperType_VST3);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     // Check cached geometry, not merely the look-and-feel's calculated layout.
     std::vector<std::string> initialSliderIds;
     for (auto* child : editor->getChildren())
@@ -9259,8 +9990,8 @@ void testReferenceToolbarLayout(const juce::File& output)
         if (slider == nullptr)
             continue;
         const auto initial = slider->createComponentSnapshot(slider->getLocalBounds());
-        fresh->setSize(960, 540);
         fresh->setSize(1280, 720);
+        fresh->setSize(960, 540);
         const auto resized = slider->createComponentSnapshot(slider->getLocalBounds());
         int changedPixels = 0;
         for (int y = 0; y < initial.getHeight(); ++y)
@@ -9327,6 +10058,7 @@ void testReferenceVelocityColours(const juce::File& output)
     const auto bytes = bsl::statecodec::encode(state);
     processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     const auto image = editor->createComponentSnapshot(editor->getLocalBounds());
     // Original 1.6.2 stopped yellow sectors at velocity .1 and .8.
@@ -9427,6 +10159,7 @@ void testPadGlowFollowsRenderedAudio(const juce::File& output)
         processor->prepareToPlay(48000, 480);
         processor->stopStandalone();
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         editor->setVisible(true);
         check(Access::glowInterval(*editor) == 10, "pad glow uses the native 10ms timer independently of slices");
         const auto snapshot = [&] { return editor->createComponentSnapshot(editor->getLocalBounds()); };
@@ -9540,6 +10273,7 @@ void testPlaybackLightingFollowsHostTriggers(const juce::File& output, bool fact
     processor->setPlayHead(&clock);
     clock.info.setBpm(120.0);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     const auto snapshot = [&] { return editor->createComponentSnapshot(editor->getLocalBounds()); };
     const auto left = juce::Point<int>(148, 306), right = juce::Point<int>(244, 306);
@@ -9705,6 +10439,7 @@ void testPlaybackLightingFollowsHostTriggers(const juce::File& output, bool fact
     for (int start = 480; start <= 9600; start += 480)
         render(start, true, false);
     editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     BeatScholarLinuxEditorTestAccess::tick(*editor);
     check(similar(colour(snapshot(), left), colour(restIdle, left)),
@@ -9776,6 +10511,26 @@ void testPlaybackLightingFollowsHostTriggers(const juce::File& output, bool fact
                       "short sectors advance individually without tails in both simultaneous lanes");
     }
     saveVisual(*editor, output, "playback-short-slices.png");
+
+    // Exercise JUCE's timer scheduling too: manually invoking tick() above
+    // cannot detect a stopped timer or a callback routed to the wrong timer ID.
+    // Hold the audio clock while the timer becomes due, then drain JUCE timers.
+    // This checks registration and routing, not host message-loop latency.
+    for (int slice = 0; slice < 8; ++slice)
+    {
+        render(slice * 3000, true, false);
+        for (int poll = 0; poll < 8; ++poll)
+        {
+            juce::Thread::sleep(10);
+            juce::Timer::callPendingTimersSynchronously();
+        }
+        for (std::size_t lane = 0; lane < 2; ++lane)
+            for (std::size_t sector = 0; sector < 8; ++sector)
+                check(BeatScholarLinuxEditorTestAccess::sliceLit(*editor, lane, 0, sector)
+                          == (static_cast<int>(sector) == slice),
+                      "scheduled JUCE timer advances the held sector in both lanes");
+    }
+    saveVisual(*editor, output, "playback-timer-dispatch.png");
     processor->setPlayHead(nullptr);
     processor->releaseResources();
 }
@@ -10100,6 +10855,7 @@ void testShiftExportPreservesPlayingAndQueuedPatterns()
         processor->prepareToPlay(48000, 1024);
         processor->setPlayHead(&clock);
         BeatScholarLinuxEditor editor(*processor);
+        editor.setSize(1280, 720);
         std::vector<std::pair<int, int>> afterExport;
         for (int block = 0; block < 25; ++block)
         {
@@ -10284,6 +11040,7 @@ void testDirectPatternClickOverridesMidiSwitch()
         processor->prepareToPlay(48000, 1024);
         processor->setPlayHead(&clock);
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         std::vector<std::pair<int, int>> notesAfterClick;
         for (int block = 0; block < 25; ++block)
         {
@@ -10440,6 +11197,53 @@ void testMidiMap(const juce::File& output)
     saveVisual(*editor, output, "midi-map-inline.png");
     map->onClick();
     check(!label->isVisible(), "MAP returns to instrument view");
+}
+
+void testBufferedControlRefresh(const juce::File& output)
+{
+    for (const int width : {960, 1280})
+    {
+        auto processor = std::make_unique<BeatScholarLinuxProcessor>();
+        auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(width, width * 9 / 16);
+        const auto snapshot = [&] { return editor->createComponentSnapshot(editor->getLocalBounds()); };
+        auto previous = snapshot(); // Populate the child caches before changing their state.
+        const auto checkRefresh = [&](const juce::String& name) {
+            const auto current = snapshot();
+            for (auto* child : editor->getChildren()) child->repaint();
+            const auto fresh = snapshot();
+            int changed = 0, stale = 0;
+            for (int y = 0; y < current.getHeight(); ++y)
+                for (int x = 0; x < current.getWidth(); ++x)
+                {
+                    changed += current.getPixelAt(x, y) != previous.getPixelAt(x, y);
+                    stale += current.getPixelAt(x, y) != fresh.getPixelAt(x, y);
+                }
+            check(changed > 30, name + " visibly changes the warmed editor");
+            check(stale == 0, name + " refreshes all controls without an extra repaint");
+            const auto filename = "buffered-" + name + "-" + juce::String(width) + ".png";
+            saveVisual(*editor, output, filename.toRawUTF8());
+            previous = fresh;
+        };
+        for (const bool dark : {true, false})
+        {
+            auto state = processor->projectState();
+            state.ui.darkMode = dark;
+            const auto bytes = bsl::statecodec::encode(state);
+            processor->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
+            BeatScholarLinuxEditorTestAccess::tick(*editor);
+            checkRefresh(dark ? "dark" : "light");
+        }
+        auto* map = dynamic_cast<juce::TextButton*>(editor->findChildWithID("kit.map"));
+        check(map != nullptr, "buffered editor exposes the MIDI map control");
+        if (map != nullptr)
+        {
+            map->onClick();
+            checkRefresh("map-on");
+            map->onClick();
+            checkRefresh("map-off");
+        }
+    }
 }
 
 void testPublishedDisplayOptions(const juce::File& output)
@@ -10669,6 +11473,7 @@ void testFactorySamplesRespectXdgDataHome(const juce::File& output)
     processor->projectState().ui.selectedPad = 0;
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         const auto otherLayer = processor->projectState().kit.pads[0].factorySampleIds[1];
         for (const auto direction : { -1, 1 })
         {
@@ -10706,6 +11511,7 @@ void testFactorySamplesRespectXdgDataHome(const juce::File& output)
     check(processor->setFactorySample(0, 0, {}), "start reference navigation at None");
     {
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         BeatScholarLinuxEditorTestAccess::clickSampleArrow(*editor, 1);
         check(processor->projectState().kit.pads[0].factorySampleIds[0] == referenceFirst.toStdString(),
               "reference first sample takes precedence over alphabetical extras");
@@ -10772,6 +11578,7 @@ void testFactorySamplesRespectXdgDataHome(const juce::File& output)
         check(processor->setFactorySample(pad, 0, {}), "start filtered arrow cycle at None");
         processor->projectState().ui.selectedPad = pad;
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         BeatScholarLinuxEditorTestAccess::clickSampleArrow(*editor, 1);
         check(processor->projectState().kit.pads[pad].factorySampleIds[0] == allowed.toStdString(),
               "filtered arrow cycle retains unlisted user sample for pad " + juce::String(pad));
@@ -10897,6 +11704,7 @@ void testRenderedLevelMetersAndLayout(const juce::File& output)
     processor->setRateAndBufferSizeDetails(48000, 64);
     processor->prepareToPlay(48000, 64);
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     auto* volume = childWithId<juce::Slider>(*editor, "sound.5");
     auto* pan = childWithId<juce::Slider>(*editor, "sound.6");
@@ -11056,6 +11864,7 @@ void testCloseEditorDuringEffectDrag()
     {
         auto processor = std::make_unique<BeatScholarLinuxProcessor>();
         auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         editor->setVisible(true);
         auto* control = childWithId<juce::Slider>(*editor,
             ("effect." + juce::String(index)).toRawUTF8());
@@ -11067,6 +11876,7 @@ void testCloseEditorDuringEffectDrag()
               "close-during-drag begins with a live readout");
         editor.reset();
         editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+        editor->setSize(1280, 720);
         check(!childWithId<juce::Label>(*editor, "effect.drag-value")->isVisible(),
               "reopened editor has no stale drag readout");
     }
@@ -11078,6 +11888,7 @@ void testSeparateDriveAndDistControls(const juce::File& output)
     // Control isolation needs neutral settings, independent of the installed factory kit.
     processor->projectState().kit = bsl::KitState {};
     auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+    editor->setSize(1280, 720);
     editor->setVisible(true);
     auto& pad = processor->projectState().kit.pads[0];
     auto* drive = childWithId<juce::Slider>(*editor, "effect.3");
@@ -11529,17 +12340,371 @@ void testRandomizerSurvivesStandaloneRestart(const juce::File& output)
     xdg.deleteRecursively();
 }
 
+void testManualShortcutLaunch()
+{
+    const auto logPath = juce::SystemStats::getEnvironmentVariable("BSL_TEST_OPEN_LOG", "");
+    if (logPath.isEmpty()) return; // Never launch a browser outside the isolated runner.
+    const juce::File log(logPath);
+    const auto manual = bsl::dataRoot().getChildFile("Manual.pdf");
+    check(!manual.exists(), "manual launch fixture starts without an installed manual");
+    BeatScholarLinuxProcessor processor;
+    BeatScholarLinuxEditor editor(processor);
+    for (const bool local : { false, true })
+    {
+        if (local)
+        {
+            check(manual.getParentDirectory().createDirectory().wasOk(), "create manual fixture directory");
+            check(manual.replaceWithText("%PDF-1.4\n"), "create local manual fixture");
+        }
+        log.deleteFile();
+        const auto expected = bsl::manualUrl().toString(false);
+        check(editor.keyPressed(juce::KeyPress(juce::KeyPress::F1Key)), "F1 is handled");
+        for (int attempt = 0; attempt < 100 && !log.existsAsFile(); ++attempt)
+            juce::Thread::sleep(10);
+        check(log.loadFileAsString().trim() == expected,
+              local ? "F1 launches the local manual" : "F1 launches the official fallback URL");
+    }
+    manual.deleteFile();
+}
+
+void testDefaultEditorSizeAndF2(const juce::File& output)
+{
+    BeatScholarLinuxProcessor processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    check(editor->getWidth() == 960 && editor->getHeight() == 540,
+          "fresh editor uses the reference 960x540 default");
+    for (const auto size : { juce::Point<int>(1280, 720), juce::Point<int>(480, 270) })
+    {
+        editor->setSize(size.x, size.y);
+        check(editor->keyPressed(juce::KeyPress(juce::KeyPress::F2Key)),
+              "editor handles the F2 reset shortcut");
+        check(editor->getWidth() == 960 && editor->getHeight() == 540,
+              "F2 restores reference size from larger and smaller layouts");
+    }
+    saveVisual(*editor, output, "default-size-f2.png");
+}
+
+void testPrivateWordmark(const juce::File& output)
+{
+    const auto previous = juce::SystemStats::getEnvironmentVariable("XDG_DATA_HOME", "");
+    const auto xdg = output.getChildFile("wordmark-xdg");
+    const auto asset = xdg.getChildFile("BeatScholarLinux/Private/BeatScholarWordmark.svg");
+    check(asset.getParentDirectory().createDirectory().wasOk(), "create isolated wordmark directory");
+    setenv("XDG_DATA_HOME", xdg.getFullPathName().toRawUTF8(), 1);
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+    {
+        for (int fixture = 0; fixture < 5; ++fixture)
+        {
+            asset.deleteFile();
+            if (fixture == 1)
+                check(asset.replaceWithText("not SVG"), "write invalid local wordmark");
+            if (fixture == 2)
+                check(asset.replaceWithText(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"215\" height=\"67\">"
+                    "<rect width=\"215\" height=\"67\" fill=\"#ff0000\"/></svg>"),
+                    "write synthetic local wordmark");
+            if (fixture == 3)
+                check(asset.replaceWithText(juce::String::repeatedString("x", 256 * 1024 + 1)),
+                      "write oversized local wordmark");
+            if (fixture == 4)
+                check(asset.replaceWithText(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"215\" height=\"67\">"
+                    "<rect x=\"40\" y=\"20\" width=\"135\" height=\"27\" fill=\"#ff0000\"/></svg>"),
+                    "write synthetic wordmark with canvas margins");
+            auto processor = makeProcessorForWrapper(wrapper);
+            auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+            const bool valid = fixture == 2 || fixture == 4;
+            check(BeatScholarLinuxEditorTestAccess::hasPrivateWordmark(*editor) == valid,
+                  "only valid bounded SVG replaces the wordmark");
+            check(BeatScholarLinuxEditorTestAccess::hasFallbackWordmark(*editor) != valid,
+                  "absent or invalid SVG keeps the fallback title visible");
+            asset.deleteFile(); // The editor caches artwork rather than re-reading while painting.
+            const auto snapshot = editor->createComponentSnapshot(editor->getLocalBounds());
+            check((snapshot.getPixelAt(50, 24) == juce::Colours::red) == valid,
+                  "both wrappers render cached local artwork at the toolbar location");
+            if (fixture == 4)
+                check(snapshot.getPixelAt(13, 24) != juce::Colours::red,
+                      "wordmark preserves SVG canvas margins instead of stretching visible paths");
+        }
+    }
+    if (previous.isEmpty()) unsetenv("XDG_DATA_HOME");
+    else setenv("XDG_DATA_HOME", previous.toRawUTF8(), 1);
+}
+
+void testPrivateAboutArtwork(const juce::File& output)
+{
+    const auto previous = juce::SystemStats::getEnvironmentVariable("XDG_DATA_HOME", "");
+    const auto xdg = output.getChildFile("about-xdg");
+    const auto asset = xdg.getChildFile("BeatScholarLinux/Private/ModalicsWordmark.svg");
+    check(asset.getParentDirectory().createDirectory().wasOk(), "create isolated About artwork directory");
+    setenv("XDG_DATA_HOME", xdg.getFullPathName().toRawUTF8(), 1);
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+    {
+        for (int fixture = 0; fixture < 5; ++fixture)
+        {
+            asset.deleteFile();
+            if (fixture == 1)
+                check(asset.replaceWithText("not SVG"), "write invalid About artwork");
+            if (fixture == 2 || fixture == 4)
+                check(asset.replaceWithText(
+                    juce::String("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"161\" height=\"35\">")
+                    + (fixture == 2 ? "<rect width=\"161\" height=\"35\" fill=\"#ff0000\"/>"
+                                    : "<rect x=\"30\" y=\"5\" width=\"100\" height=\"25\" fill=\"#ff0000\"/>")
+                    + "</svg>"), "write synthetic About artwork");
+            if (fixture == 3)
+                check(asset.replaceWithText(juce::String::repeatedString("x", 256 * 1024 + 1)),
+                      "write oversized About artwork");
+            auto processor = makeProcessorForWrapper(wrapper);
+            auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+            asset.deleteFile(); // Cached once; painting does not depend on the file remaining present.
+            const auto snapshot = editor->createComponentSnapshot(editor->getLocalBounds());
+            check((snapshot.getPixelAt(900, 25) == juce::Colours::red) == (fixture == 2 || fixture == 4),
+                  "both wrappers render only valid bounded cached About artwork");
+            if (fixture == 4)
+                check(snapshot.getPixelAt(869, 25) != juce::Colours::red,
+                      "About artwork preserves nominal canvas margins");
+        }
+    }
+    if (previous.isEmpty()) unsetenv("XDG_DATA_HOME");
+    else setenv("XDG_DATA_HOME", previous.toRawUTF8(), 1);
+}
+
+void testPrivateDrumArtwork(const juce::File& output)
+{
+    using Access = BeatScholarLinuxEditorTestAccess;
+    const auto previous = juce::SystemStats::getEnvironmentVariable("XDG_DATA_HOME", "");
+    const auto xdg = output.getChildFile("drum-artwork-xdg");
+    const auto directory = xdg.getChildFile("BeatScholarLinux/Private/Drums");
+    check(directory.createDirectory().wasOk(), "create isolated drum artwork directory");
+    const auto kickAsset = directory.getChildFile("pad-00.svg");
+    const auto rimAsset = directory.getChildFile("pad-02.svg");
+    const auto tomAsset = directory.getChildFile("pad-11.svg");
+    const auto rideAsset = directory.getChildFile("pad-07.svg");
+    setenv("XDG_DATA_HOME", xdg.getFullPathName().toRawUTF8(), 1);
+    for (const auto wrapper : { juce::AudioProcessor::wrapperType_Standalone,
+                               juce::AudioProcessor::wrapperType_VST3 })
+    {
+        for (int fixture = 0; fixture < 5; ++fixture)
+        {
+            kickAsset.deleteFile();
+            rimAsset.deleteFile();
+            tomAsset.deleteFile();
+            rideAsset.deleteFile();
+            const bool valid = fixture == 2 || fixture == 4;
+            if (fixture == 1)
+                check(kickAsset.replaceWithText("not SVG"), "write invalid drum artwork");
+            if (valid)
+            {
+                check(kickAsset.replaceWithText(
+                    juce::String("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"73\" height=\"82\">")
+                    + (fixture == 2 ? "<rect width=\"73\" height=\"82\" fill=\"#ff0000\"/>"
+                                    : "<rect x=\"20\" y=\"25\" width=\"33\" height=\"32\" fill=\"#ff0000\"/>")
+                    + "</svg>"), "write synthetic drum artwork");
+                check(rimAsset.replaceWithText(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"73\" height=\"82\">"
+                    "<rect width=\"73\" height=\"82\" fill=\"#00ff00\"/></svg>"),
+                    "write second pad artwork");
+                check(tomAsset.replaceWithText(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"73\" height=\"83\">"
+                    "<rect x=\"20\" y=\"25\" width=\"33\" height=\"32\" fill=\"#0000ff\"/></svg>"),
+                    "write transparent tom artwork shared by panel and tile");
+                check(rideAsset.replaceWithText(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"73\" height=\"82\">"
+                    "<rect x=\"20\" y=\"25\" width=\"33\" height=\"32\" fill=\"#ff00ff\"/></svg>"),
+                    "write transparent Ride artwork shared by panel and tile");
+            }
+            if (fixture == 3)
+                check(kickAsset.replaceWithText(juce::String::repeatedString("x", 256 * 1024 + 1)),
+                      "write oversized drum artwork");
+            auto processor = makeProcessorForWrapper(wrapper);
+            processor->projectState() = bsl::ProjectState::makeMainInit();
+            auto editor = std::make_unique<BeatScholarLinuxEditor>(*processor);
+            check(Access::hasPrivateDrumArtwork(*editor, 0) == valid,
+                  "only valid bounded drum SVG replaces the fallback");
+            check(!Access::hasPrivateDrumArtwork(*editor, 10), "missing pad retains its independent fallback");
+            kickAsset.deleteFile();
+            rimAsset.deleteFile();
+            tomAsset.deleteFile();
+            rideAsset.deleteFile(); // All assets must remain cached after removal.
+            for (const int width : { 960, 1280 })
+            {
+                editor->setSize(width, width * 720 / 1280);
+                const float scale = float(width) / 960.0f;
+                const auto pixel = [&](const juce::Image& image, int x, int y) {
+                    return image.getPixelAt(juce::roundToInt(x * scale), juce::roundToInt(y * scale));
+                };
+                const auto snapshot = [&] { return editor->createComponentSnapshot(editor->getLocalBounds()); };
+                const auto idle = snapshot();
+                check((pixel(idle, 365, 470) == juce::Colours::red) == valid,
+                      "both wrapper sizes render the cached selected-pad artwork");
+                for (const auto [padIndex, foreground] : std::array {
+                         std::pair { 7, juce::Colours::magenta }, std::pair { 11, juce::Colours::blue } })
+                {
+                    auto* tile = childWithId<juce::TextButton>(*editor, "pad." + juce::String(padIndex));
+                    check(tile != nullptr, "shared artwork has its kit tile");
+                    if (tile != nullptr)
+                    {
+                        const auto centre = tile->getBounds().getCentre();
+                        check((idle.getPixelAt(centre.x, centre.y) == foreground) == valid,
+                              "shared tile uses bounded cached artwork in both wrappers and sizes");
+                        if (valid)
+                        {
+                            const auto margin = centre.withX(tile->getX() + juce::roundToInt(4 * scale));
+                            BeatScholarLinuxProcessorTestAccess::setPadGlowRms(*processor, padIndex, 1.0f);
+                            Access::tickGlow(*editor);
+                            Access::tickGlow(*editor);
+                            const auto litTile = snapshot();
+                            check(litTile.getPixelAt(margin.x, margin.y) != idle.getPixelAt(margin.x, margin.y),
+                                  "transparent shared tile retains playback lighting");
+                            check(litTile.getPixelAt(centre.x, centre.y) == foreground,
+                                  "shared tile playback preserves artwork foreground");
+                            BeatScholarLinuxProcessorTestAccess::setPadGlowRms(*processor, padIndex, 0.0f);
+                            for (int tick = 0; tick < 100; ++tick) Access::tickGlow(*editor);
+                            tile->getProperties().set("midiMapVisible", true);
+                            check(snapshot().getPixelAt(centre.x, centre.y).getBlue() < 150,
+                                  "MAP display dims the shared tile artwork");
+                            tile->getProperties().set("midiMapVisible", false);
+                        }
+                    }
+                }
+                if (fixture != 4) continue;
+                check(pixel(idle, 350, 470) != juce::Colours::red,
+                      "drum artwork preserves transparent canvas margins");
+                BeatScholarLinuxProcessorTestAccess::setPadGlowRms(*processor, 0, 1.0f);
+                Access::tickGlow(*editor);
+                Access::tickGlow(*editor);
+                const auto lit = snapshot();
+                check(pixel(lit, 350, 470) != pixel(idle, 350, 470),
+                      "transparent drum artwork preserves selected-body playback lighting");
+                check(pixel(lit, 365, 470) == juce::Colours::red,
+                      "playback lighting leaves the artwork foreground intact");
+                const auto captureName = juce::String(wrapper == juce::AudioProcessor::wrapperType_VST3
+                    ? "vst3" : "standalone") + "-" + juce::String(width) + "-drum-glow.png";
+                saveVisual(*editor, output, captureName.toRawUTF8());
+                BeatScholarLinuxProcessorTestAccess::setPadGlowRms(*processor, 0, 0.0f);
+                for (int tick = 0; tick < 100; ++tick) Access::tickGlow(*editor);
+                for (const int selected : { 2, 0 })
+                {
+                    auto* pad = childWithId<juce::TextButton>(*editor, "pad." + juce::String(selected));
+                    check(pad != nullptr, "artwork pad has its selection control");
+                    if (pad == nullptr) continue;
+                    pad->onClick();
+                    check(pixel(snapshot(), 365, 470) == (selected == 2 ? juce::Colours::lime : juce::Colours::red),
+                          "real pad selection switches to the corresponding cached artwork");
+                    int visibleLayers = 0;
+                    for (auto* child : editor->getChildren())
+                        visibleLayers += child->isVisible() && child->getComponentID() == "sample.layer";
+                    check(visibleLayers == (selected == 0 ? 2 : 1),
+                          "artwork preserves single and dual sample-layer controls");
+                }
+                auto& kick = processor->projectState().kit.pads[0];
+                kick.customSampleLayered = false;
+                kick.customSamples[0].name = "synthetic.wav";
+                Access::tick(*editor);
+                check(pixel(snapshot(), 365, 470) != juce::Colours::red,
+                      "custom sample waveform replaces the factory artwork");
+                kick.customSamples[0].name.clear();
+                Access::tick(*editor);
+            }
+        }
+    }
+    if (previous.isEmpty()) unsetenv("XDG_DATA_HOME");
+    else setenv("XDG_DATA_HOME", previous.toRawUTF8(), 1);
+}
+
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI initialiser;
     const juce::File output(argc > 1 ? argv[1] : "/tmp/beat-scholar-editor-tests");
     check(output.createDirectory().wasOk(), "create screenshot directory");
+    if (argc <= 2 || juce::String(argv[2]) == "--private-drum-artwork")
+    {
+        testPrivateDrumArtwork(output);
+        if (argc > 2)
+        {
+            std::cout << "Private drum artwork failures: " << failures << '\n';
+            return failures == 0 ? 0 : 1;
+        }
+    }
+    if (argc <= 2 || juce::String(argv[2]) == "--private-wordmark")
+    {
+        testPrivateWordmark(output);
+        testPrivateAboutArtwork(output);
+        if (argc > 2)
+        {
+            std::cout << "Private wordmark failures: " << failures << '\n';
+            return failures == 0 ? 0 : 1;
+        }
+    }
+    if (argc <= 2 || juce::String(argv[2]) == "--drive-roundtrip-diagnostic")
+    {
+        auto processor = std::make_unique<BeatScholarLinuxProcessor>();
+        auto state = bsl::ProjectState::makeDefault();
+        const auto* raw = processor->parameters().getRawParameterValue("pad4Drive");
+        const auto* parameter = processor->parameters().getParameter("pad4Drive");
+        check(raw != nullptr && parameter != nullptr, "Drive diagnostic parameter exists");
+        if (raw != nullptr && parameter != nullptr)
+        {
+            std::cout.precision(17);
+            for (const auto [db, normalized] : std::array {
+                     std::pair { 16.24f, 0.6506242752075195f },
+                     std::pair { 8.81f, 0.3980114758014679f },
+                     std::pair { 4.08f, 0.2501942813396454f },
+                     std::pair { 19.74f, 0.7941103577613831f },
+                     std::pair { 21.96f, 0.8965911269187927f } })
+            {
+                state.kit.pads[3].driveGainDb = db;
+                const auto encoded = bsl::statecodec::encode(state);
+                processor->setStateInformation(encoded.getData(), static_cast<int>(encoded.getSize()));
+                check(parameter->getValue() == normalized,
+                      "Captured Clap Drive normalized value survives processor recall");
+                std::cout << "Drive restored raw dB: " << raw->load()
+                          << " normalized: " << parameter->getValue() << '\n';
+            }
+        }
+        if (argc > 2) return failures == 0 ? 0 : 1;
+    }
+    if (argc <= 2 || juce::String(argv[2]) == "--manual-launch")
+    {
+        testManualShortcutLaunch();
+        if (argc > 2) return failures == 0 ? 0 : 1;
+    }
+    if (argc <= 2 || juce::String(argv[2]) == "--default-size")
+    {
+        testDefaultEditorSizeAndF2(output);
+        if (argc > 2)
+        {
+            std::cout << "Default editor size failures: " << failures << '\n';
+            return failures == 0 ? 0 : 1;
+        }
+    }
+    if (argc > 2 && juce::String(argv[2]) == "--audio-reprepare")
+    {
+        testAudioReprepareRetainsLoadedSample();
+        std::cout << "Audio reprepare failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 2 && juce::String(argv[2]) == "--buffered-controls")
+    {
+        testBufferedControlRefresh(output);
+        std::cout << "Buffered control refresh failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 2 && juce::String(argv[2]) == "--preset-hierarchy")
     {
         NestedPresetMenuTests nestedPresets(output);
         nestedPresets.start([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
         juce::MessageManager::getInstance()->runDispatchLoop();
         std::cout << "Nested preset menu failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 2 && (juce::String(argv[2]) == "--master-numeric-reference"
+                     || juce::String(argv[2]) == "--gain-numeric-reference"))
+    {
+        testGainNumericDecibels(output);
+        std::cout << "Gain numeric entry failures: " << failures << '\n';
         return failures == 0 ? 0 : 1;
     }
     if (argc > 2 && juce::String(argv[2]) == "--brush-velocity-reference")
@@ -11567,10 +12732,32 @@ int main(int argc, char** argv)
         std::cout << "Kit audition reference failures: " << failures << '\n';
         return failures == 0 ? 0 : 1;
     }
+    if (argc > 2 && juce::String(argv[2]) == "--dark-theme-reference")
+    {
+        captureDarkThemeReference(output);
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 2 && juce::String(argv[2]) == "--bars-theme-reference")
+    {
+        captureDarkThemeReference(output, false);
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 2 && juce::String(argv[2]) == "--factory-glyph-reference")
     {
         captureFactoryGlyphReference(output);
         std::cout << "Factory glyph reference failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 2 && juce::String(argv[2]) == "--velocity-drag")
+    {
+        testDefaultVelocityDragUndo();
+        std::cout << "Velocity pointer drag failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
+    if (argc > 2 && juce::String(argv[2]) == "--pad-solo-mute")
+    {
+        testSelectedPadSoloMutePointerAudio(output);
+        std::cout << "Selected pad Solo/Mute failures: " << failures << '\n';
         return failures == 0 ? 0 : 1;
     }
     if (argc > 2 && juce::String(argv[2]) == "--lower-panel-reference")
@@ -11705,6 +12892,13 @@ int main(int argc, char** argv)
         std::cout << "Randomizer module failures: " << failures << '\n';
         return failures == 0 ? 0 : 1;
     }
+    if (argc > 2 && juce::String(argv[2]) == "--standalone-clock")
+    {
+        testStandaloneClockKeepsExactBeatBoundaries();
+        testStandalonePausePreservesPositionAcrossTempoChange();
+        std::cout << "Standalone clock failures: " << failures << '\n';
+        return failures == 0 ? 0 : 1;
+    }
     testFunctionalRepairs(output);
     if (argc > 2 && juce::String(argv[2]) == "--functional-repairs")
     {
@@ -11713,6 +12907,7 @@ int main(int argc, char** argv)
     }
     testMidiMap(output);
     testPublishedDisplayOptions(output);
+    testBufferedControlRefresh(output);
     testHostMidiMapReportsCurrentPadNames();
     testDenseOfflineBlockKeepsEveryHit();
     testIncomingMidiBeyondFormerCapacity();
@@ -11720,6 +12915,7 @@ int main(int argc, char** argv)
     testSampleReplacementPreservesOtherPads(output);
     testAutonomousManualRegressions();
     testDefaultVelocityDragUndo();
+    testSelectedPadSoloMutePointerAudio(output);
     testHostRecallCancelsStalePatternInteractions();
     testBeatDragPublishesEachChangeAndOwnsOneUndo();
     testSubdivisionDragReference(output.getChildFile("subdivision-drag"));
@@ -11728,6 +12924,7 @@ int main(int argc, char** argv)
     testRandomizerInitUndoAndHostRecall(output);
     testLegacyAttackFallbackRemainsAudibleAfterEditing();
     testMasterGainReportsHostGestures();
+    testGainNumericDecibels(output);
     testMonoButtonEditsOnlySelectedPadAndSupportsUndo(output);
     testRoutingLabelTogglesAndTracksHost(output);
     testRandomizerVelocityEndpointsStayVisibleAndOrdered();
@@ -11765,6 +12962,7 @@ int main(int argc, char** argv)
     testModifiedArrangementContextMenusDoNotEdit(output);
     testSequencerMidiNotesHaveFiniteLifetimes();
     testStandaloneTransportIgnoresDeviceClock(output);
+    testStandaloneClockKeepsExactBeatBoundaries();
     testStandalonePausePreservesPositionAcrossTempoChange();
     testHostedTempoRampDoesNotResetPlaybackActivity();
     testHostedPauseResumeMatchesCapturedLifecycle();
@@ -11816,6 +13014,7 @@ int main(int argc, char** argv)
     testRenderedLevelMetersAndLayout(output);
     testStateRefreshPreservesSoundControls(output);
     testSoundControlEditsPreserveOtherValues();
+    testAudioReprepareRetainsLoadedSample();
     testSequencedOneShotGateUsesBeatDurationAcrossRatesAndBlocks();
     testSequencedOneShotGateMatchesCapturedHostTiming();
     testPadAuditionsPreserveRepeatedHits();

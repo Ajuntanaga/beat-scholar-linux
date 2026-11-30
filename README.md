@@ -62,7 +62,7 @@ settings and restart recall.
 ## Where it stands
 
 This is a development snapshot, not a release. The latest recorded local checks
-cover uninstalled Standalone and VST3 builds, focused wrapper checks, and 13
+cover uninstalled Standalone and VST3 builds, focused wrapper checks, and 16
 registered regressions, including actual-VST3 smoke, MIDI, panic, and routing.
 These results apply to the candidate recorded in the status log; they do not
 establish complete compatibility.

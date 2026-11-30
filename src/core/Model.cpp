@@ -1,4 +1,5 @@
 #include "core/Model.h"
+#include "core/PadGain.h"
 
 #include <algorithm>
 #include <array>
@@ -38,7 +39,8 @@ float normalizedPadHighPassCutoff(float frequencyHz) noexcept
 {
     constexpr float skew = 0.343640147081788f;
     const float position = (std::clamp(frequencyHz, 1.0f, 3000.0f) - 1.0f) / 2999.0f;
-    return position > 0.0f ? std::exp(std::log(position) * skew) : 0.0f;
+    // Preserve the captured native normalization rounding for imported Hz values.
+    return position > 0.0f ? std::pow(position, skew) : 0.0f;
 }
 
 float filterResonanceQ(float normalized) noexcept
@@ -56,7 +58,7 @@ float filterCutoffHz(float normalized) noexcept
     // A double-derived constant rounds differently and shifts saved cutoff values.
     const float skew = std::log(0.5f) / std::log((2000.0f - 10.0f) / 19990.0f);
     const float position = std::clamp(normalized, 0.0f, 1.0f);
-    return 10.0f + 19990.0f * (position > 0.0f ? std::exp(std::log(position) / skew) : 0.0f);
+    return 10.0f + 19990.0f * (position > 0.0f ? padGainExp(padGainLog(position) / skew) : 0.0f);
 }
 
 float normalizedFilterCutoff(float frequencyHz) noexcept
@@ -87,13 +89,23 @@ BeatState BeatState::withSubdivision(std::size_t subdivision,
     return beat;
 }
 
+double BeatState::startFraction(std::size_t index) const noexcept
+{
+    const double nominal = static_cast<double>(index) / static_cast<double>(slices.size());
+    const auto saved = slices[index].importedStartFraction;
+    // Direct slice-array edits must not move an old timing hint to a new slot.
+    return saved && std::isfinite(*saved) && std::abs(*saved - nominal) <= 1.0e-12
+        ? *saved : nominal;
+}
+
 void BeatState::setSubdivision(std::size_t subdivision)
 {
-    if (!isValidSubdivision(subdivision))
+    if (!isValidSubdivision(subdivision) || subdivision == slices.size())
         return;
 
     const auto fallback = slices.empty() ? SliceState {} : slices.front();
     slices.resize(subdivision, fallback);
+    for (auto& slice : slices) slice.importedStartFraction.reset();
 }
 
 void BeatState::rotate(int amount)
@@ -102,12 +114,16 @@ void BeatState::rotate(int amount)
         return;
     const auto size = static_cast<int>(slices.size());
     const auto normalized = ((amount % size) + size) % size;
+    if (normalized == 0) return;
     std::rotate(slices.rbegin(), slices.rbegin() + normalized, slices.rend());
+    for (auto& slice : slices) slice.importedStartFraction.reset();
 }
 
 void BeatState::mirror()
 {
+    if (slices.size() < 2) return;
     std::reverse(slices.begin(), slices.end());
+    for (auto& slice : slices) slice.importedStartFraction.reset();
 }
 
 void BeatState::reset() noexcept
@@ -319,6 +335,7 @@ bool ProjectState::isValid() const
             || pad.midiNote > 127 || pad.samplerNote > 127 || pad.rootNote > 127
             || !unit(pad.layerMix) || !std::isfinite(pad.gain) || pad.gain < 0.0f
             || pad.gain > 4.0f || !std::isfinite(pad.pan) || pad.pan < -1.0f || pad.pan > 1.0f
+            || (pad.importedPanNormalized != -1.0f && !unit(pad.importedPanNormalized))
             || !std::isfinite(pad.attackSeconds) || pad.attackSeconds < 0.0f
             || pad.attackSeconds > 10.0f || !unit(pad.attackNormalized) || !unit(pad.damp)
             || !std::isfinite(pad.decaySeconds) || pad.decaySeconds < 0.0f
@@ -381,7 +398,9 @@ bool ProjectState::isValid() const
                     return false;
                 for (const auto& slice : beat.slices)
                     if (slice.padIndex >= padCount || !std::isfinite(slice.velocity)
-                        || slice.velocity < 0.0f || slice.velocity > 1.0f)
+                        || slice.velocity < 0.0f || slice.velocity > 1.0f
+                        || (slice.importedStartFraction && (!std::isfinite(*slice.importedStartFraction)
+                            || *slice.importedStartFraction < 0.0 || *slice.importedStartFraction >= 1.0)))
                         return false;
             }
         }

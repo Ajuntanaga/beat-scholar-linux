@@ -1,5 +1,6 @@
 #include "audio/AudioEngine.h"
 #include "audio/CompressorPower.h"
+#include "audio/DriveTaper.h"
 #include "audio/DistortionAtan.h"
 
 #include <algorithm>
@@ -476,6 +477,34 @@ void testNativeGlobalVoicePoolAndMonoOwnership()
     engine.noteOn(39, 1.0f);
     expectCounts({ 1, 22, 0, 1 },
                  "released One Shot key loses extrema protection before its sample ends");
+}
+
+void testPendingSamePitchLayersUnderVoicePressure()
+{
+    bsl::AudioEngine engine;
+    prepareDryEngine(engine, 48000.0, 64);
+    engine.setRoutingMode(bsl::RoutingMode::multi);
+    auto pad = dryPadSettings();
+    pad.pan = -1.0f;
+    pad.oneShot = false;
+    engine.setPadSettings(0, pad);
+    engine.setPadSample(0, { 48000.0, { std::vector<float>(24000, 0.015625f) } });
+
+    // The 25th queued hit reuses an outer voice before its first render.
+    // Both inner sample starts must survive the 24-outer-voice limit.
+    for (int hit = 0; hit < 25; ++hit)
+        engine.sequencerNoteOn(36, 1.0f, static_cast<std::size_t>(hit));
+    auto output = makeBlock(34, 64);
+    engine.process(output, 64);
+    check(std::abs(output[2][0] - 25.0f * 0.015625f) < 1e-7f,
+          "same-span voice stealing preserves both pending sample starts");
+    for (std::size_t lane = 0; lane < 25; ++lane)
+        engine.sequencerNoteOff(36, lane);
+    for (int block = 0; block < 200; ++block)
+        engine.process(output, 64);
+    check(std::all_of(output[2].begin(), output[2].end(),
+                      [](float value) { return value == 0.0f; }),
+          "pending layers do not remain audible after gated release");
 }
 
 std::vector<float> renderMasterImpulse(double sampleRate, std::size_t blockSize,
@@ -1238,6 +1267,15 @@ void testAmbienceReturnStartupAndReset()
             }
         }
         check(plateCutMatches, "Reverb return follows native 100 ms output fade independently of Room and dry buses");
+        master.roomReturn = master.reverbReturn = 1.0f;
+        engine.setMasterSettings(master);
+        engine.process(block, 1);
+        engine.prepare(rate == 44100.0 ? 48000.0 : 44100.0, blockSize);
+        engine.setMasterSettings(master);
+        engine.process(block, 1);
+        check(block[0][0] == 1.4125375747680664f * 1.9952623844146729f
+                  && block[1][0] == 1.9952623844146729f * 1.9952623844146729f,
+              "reprepare settles Room and Plate to their previous targets, not their partial ramps");
     }
 }
 
@@ -1722,6 +1760,40 @@ void testNativePadPitchUsesEqualTemperament()
                     }
                     check(matches, "native pad pitch preserves exact musical intervals across rates and blocks");
                 }
+    // Original Fine restore captures for positive and negative decimal inputs.
+    for (const auto [input, captured] : std::array<std::pair<float, float>, 4> {{
+             { 0.62f, 0.6199951171875f }, { -0.62f, -0.6200027465820312f },
+             { 12.34f, 12.339996337890625f }, { -12.34f, -12.340003967285156f } }})
+    {
+        const auto render = [&](float cents) {
+            bsl::AudioEngine engine;
+            prepareDryEngine(engine, 48000.0);
+            engine.setPadSample(0, { 48000.0, { source } });
+            auto settings = dryPadSettings();
+            settings.fineCents = cents;
+            engine.setPadSettings(0, settings);
+            engine.noteOn(36, 1.0f);
+            auto output = makeBlock(34, 1024);
+            engine.process(output, 1024);
+            return output[0];
+        };
+        const auto actual = render(input);
+        check(actual == render(captured),
+              "Fine decimal inputs play at the captured native snapped pitch");
+        // Derive the ramp directly from the captured value, without passing
+        // the expected pitch through the engine's snapping implementation.
+        const float normalized = (captured + 100.0f) / 200.0f;
+        const double ratio = std::pow(2.0, (2.0 * static_cast<double>(normalized) - 1.0) / 12.0);
+        bool matchesCaptured = true;
+        for (std::size_t frame = 2; frame < actual.size(); ++frame)
+        {
+            const double expected = static_cast<double>(frame) * ratio * 2047.0 / 2048.0
+                / 2048.0 * std::sqrt(0.5);
+            matchesCaptured = matchesCaptured && std::abs(actual[frame] - expected) < 1.0e-7;
+        }
+        check(matchesCaptured, "Fine pitch matches the independently captured grid");
+    }
+
 }
 
 void testPadLowPassAndCompressionChangeDrySignal()
@@ -2217,6 +2289,96 @@ void testMainGainRetargeting()
         }
 }
 
+void testMainGainReprepare()
+{
+    bsl::AudioEngine engine;
+    engine.prepare(48000.0, 1);
+    auto pad = dryPadSettings();
+    pad.pan = -1.0f;
+    bsl::MasterPlaybackSettings master;
+    master.filterEnabled = false;
+    master.gain = 0.5f;
+    const auto startVoice = [&](double rate) {
+        engine.setPadSettings(0, pad);
+        engine.setMasterSettings(master);
+        engine.setPadSample(0, { rate, { std::vector<float>(10000, 0.4f) } });
+        engine.noteOn(36, 1.0f);
+    };
+    startVoice(48000.0);
+    auto block = makeBlock(2, 1);
+    float expected = 0.0f;
+    float error = 0.0f;
+    for (int frame = 0; frame < 512; ++frame)
+    {
+        engine.process(block, 1);
+        expected += 0.5f / 4800.0f;
+        error = std::max(error, std::abs(block[0][0] / 0.4f - expected));
+    }
+    check(error < 1.0e-6f, "fresh preparation retains the 100 ms main gain startup");
+
+    engine.reset();
+    startVoice(48000.0);
+    engine.process(block, 1);
+    expected += 0.5f / 4800.0f;
+    check(std::abs(block[0][0] / 0.4f - expected) < 1.0e-6f,
+          "ordinary reset preserves an unfinished main gain ramp");
+
+    // Same-instance original captures settle the old target on rate change.
+    engine.prepare(44100.0, 1);
+    startVoice(44100.0);
+    engine.process(block, 1);
+    check(std::abs(block[0][0] - 0.2f) < 1.0e-6f,
+          "reprepare settles the previous main gain target before the first frame");
+
+    master.gain = 0.25f;
+    engine.setMasterSettings(master);
+    expected = 0.5f;
+    error = 0.0f;
+    for (int frame = 1; frame <= 4411; ++frame)
+    {
+        engine.process(block, 1);
+        expected = frame >= 4410 ? 0.25f : expected - 0.25f / 4410.0f;
+        error = std::max(error, std::abs(block[0][0] / 0.4f - expected));
+    }
+    check(error < 1.0e-6f,
+          "main gain changes after reprepare ramp for 100 ms at the new sample rate");
+}
+
+void testMasterCompressorReprepare()
+{
+    // Original same-instance captures: a 64-frame stopped warmup leaves the
+    // makeup target below its final value; 512 frames reaches that target.
+    // Reprepare settles each previous target independently, then retargets
+    // makeup over 100 ms at the new rate.
+    for (const auto warmup : { 64u, 512u })
+    {
+        bsl::AudioEngine engine;
+        engine.prepare(48000.0, 512);
+        bsl::MasterPlaybackSettings master;
+        master.filterEnabled = false;
+        master.compression = 0.52f;
+        engine.setMasterSettings(master);
+        auto block = makeBlock(2, 512);
+        engine.process(block, warmup);
+
+        engine.prepare(44100.0, 512);
+        engine.setMasterSettings(master);
+        auto pad = dryPadSettings();
+        pad.pan = -1.0f;
+        engine.setPadSettings(0, pad);
+        engine.setPadSample(0, { 44100.0, { std::vector<float>(5000, 0.1f) } });
+        engine.noteOn(36, 1.0f);
+        engine.process(block, 1);
+        const float firstGain = warmup == 64 ? 1.038269042f : 1.286000013f;
+        check(std::abs(block[0][0] - 0.1f * firstGain) < 1.0e-7f,
+              "reprepare settles the previous compressor amount and makeup targets independently");
+        for (int frame = 1; frame < 4410; ++frame)
+            engine.process(block, 1);
+        check(std::abs(block[0][0] - 0.1286000013f) < 1.0e-7f,
+              "compressor makeup retargets for 100 ms at the new sample rate");
+    }
+}
+
 void testReferenceCompressorPowerRounding()
 {
     // Recorded original-plugin pow inputs/outputs where accurate libm differs.
@@ -2228,6 +2390,26 @@ void testReferenceCompressorPowerRounding()
           "compressor reduction matches third native sparse sample");
     check(bsl::detail::compressorPower(1.0f, -0.9f) == 1.0f,
           "compressor threshold has unity reduction");
+}
+
+void testReferenceDriveRounding()
+{
+    // Original scalar captures at the eight hundredth-dB inputs where the
+    // platform math differed. These are DSP amounts after setter restoration,
+    // which need not equal the host's initial normalized value (e.g. 4.08 dB).
+    for (const auto [db, amount] : std::array {
+             std::pair { 2.56f, 0.1965382695198059f },
+             std::pair { 4.08f, 0.2501942515373230f },
+             std::pair { 6.04f, 0.31262436509132385f },
+             std::pair { 10.80f, 0.46079879999160767f },
+             std::pair { 13.28f, 0.5432797670364380f },
+             std::pair { 14.0f, 0.5683915019035339f },
+             std::pair { 19.74f, 0.7941103577613831f },
+             std::pair { 21.96f, 0.8965911269187927f } })
+        check(bsl::padDriveAmount(db) == amount,
+              "Drive setter/getter rounding matches original DSP amount");
+    check(bsl::padDriveAmount(0.0f) == 0.0f && bsl::padDriveAmount(24.0f) == 1.0f,
+          "Drive range endpoints remain exact");
 }
 
 void testMasterCompressorNeutralRangePreservesSignal()
@@ -2735,6 +2917,29 @@ void testOverlappingVoicesSharePadPan()
     check(exact, "overlapping voices receive pad pan after summing, preserving native rounding");
 }
 
+void testPadCompressorReferenceGrid()
+{
+    const auto render = [](float amount) {
+        bsl::AudioEngine engine;
+        prepareDryEngine(engine, 44100.0, 512);
+        auto pad = dryPadSettings();
+        pad.compression = amount;
+        engine.setPadSettings(0, pad);
+        engine.setPadSample(0, { 44100.0, { std::vector<float>(8192, 0.73f) } });
+        engine.noteOn(36, 1.0f);
+        auto block = makeBlock(2, 512);
+        engine.process(block, 512);
+        return block;
+    };
+    // Original parameter captures: nearest hundredth using float multiplication.
+    for (const auto pair : { std::pair<float, float>{0.8f, 0.7999999523162842f},
+                             {0.794f, 0.7899999618530273f},
+                             {0.795f, 0.7999999523162842f},
+                             {0.535f, 0.5399999618530273f} })
+        check(render(pair.first) == render(pair.second),
+              "pad compressor uses the captured native hundredth grid");
+}
+
 void testNativePadCompressorSteadyStateAndSumming()
 {
     // Native volume sweeps place pad gain after compression.
@@ -2844,6 +3049,33 @@ void testPadCompressorLifecycleAndAutomation()
             engine.noteOn(36, 1.0f);
             check(render(engine, 1, blockSize).front() == first.front(),
                   "engine reset also starts the next pad hit with a clear compressor");
+
+            engine.reset();
+            engine.setPadSample(1, { rate, { std::vector<float>(sampleFrames, 0.0f) } });
+            engine.noteOn(36, 1.0f);
+            for (int slot = 0; slot < 23; ++slot)
+                engine.noteOn(37, 1.0f);
+            render(engine, static_cast<std::size_t>(rate * 0.1), blockSize);
+            engine.noteOn(36, 1.0f);
+            check(render(engine, 1, blockSize).front() == first.front(),
+                  "stealing the last voice on a pad resets its compressor detector");
+
+            if (blockSize > 1)
+            {
+                engine.reset();
+                engine.noteOn(36, 1.0f);
+                for (int slot = 0; slot < 23; ++slot)
+                    engine.noteOn(37, 1.0f);
+                render(engine, static_cast<std::size_t>(rate * 0.1), blockSize);
+                auto block = makeBlock(34, blockSize);
+                engine.beginBlock(block, blockSize);
+                engine.renderRange(block, 0, blockSize / 2);
+                engine.noteOn(36, 1.0f);
+                engine.renderRange(block, blockSize / 2, blockSize);
+                engine.endBlock(block);
+                check(block[0].front() == first.front(),
+                      "mid-block voice replacement resets compression for the whole pad block");
+            }
 
             engine.reset();
             pad.compression = 0.25f;
@@ -3478,7 +3710,14 @@ void testNativeLayerMixGainPrecision()
     // Original Volume parameters captured at LayerMix 0.81: 0x3ff42424 and
     // 0x3f16d284. The previous fitted pow curve rounds layer 2 up one ULP,
     // which accumulates into a rendered-reference mismatch through the HPF.
-    constexpr float gains[] { 1.9073529243469238f, 0.58914971351623535f };
+    struct Fixture { float mix; std::array<float, 2> gains; };
+    const Fixture fixtures[] {
+        { 0.81f, { 1.9073529243469238f, 0.58914971351623535f } },
+        // Native scalar coefficients at 0.88; cosf differs by one ULP.
+        { 0.88f, { 0.9823473691940308f * 1.9952623844146729f,
+                   0.1884579360485077f * 1.9952623844146729f } }
+    };
+    for (const auto& fixture : fixtures)
     for (std::size_t layer = 0; layer < 2; ++layer)
     {
         bsl::AudioEngine engine;
@@ -3487,14 +3726,14 @@ void testNativeLayerMixGainPrecision()
         engine.setPadLayerSample(0, 0, { 48000.0, { { layer == 0 ? 1.0f : 0.0f } } });
         engine.setPadLayerSample(0, 1, { 48000.0, { { layer == 1 ? 1.0f : 0.0f } } });
         auto settings = dryPadSettings();
-        settings.layerMix = 0.81f;
+        settings.layerMix = fixture.mix;
         settings.layerInputGain = 1.9952623844146729f;
         settings.pan = -1.0f;
         engine.setPadSettings(0, settings);
         engine.noteOn(36, 1.0f);
         auto output = makeBlock(34, 1);
         engine.process(output, 1);
-        check(output[0][0] == gains[layer],
+        check(output[0][0] == fixture.gains[layer],
               "layer mix preserves the native gain float before recursive filters");
     }
 }
@@ -4068,6 +4307,11 @@ void testSharedDistortionBus()
         engine.process(output, 2048);
         return output;
     };
+    for (const auto pair : { std::pair<float, float>{0.534f, 0.5299999713897705f},
+                             {0.535f, 0.5399999618530273f},
+                             {0.54f, 0.5399999618530273f} })
+        check(render(false, pair.first, true) == render(false, pair.second, true),
+              "shared distortion drive uses the captured native hundredth grid");
     const auto summed = render(false, 0.7f, true), split = render(true, 0.7f, true);
     float error = 0.0f;
     for (std::size_t channel = 0; channel < 2; ++channel)
@@ -4291,6 +4535,21 @@ void testDistortionSendIdleTransitionsAndAutomation()
         }
 }
 
+void testDistortionThresholdReferenceRounding()
+{
+    bsl::AuxDistortion processor;
+    processor.prepare(48000, 8);
+    processor.setResponse({std::vector<float>{1}, std::vector<float>{1}});
+    // Captured original first pre-convolution frame at Drive 49%. An identity
+    // response exposes it without depending on the factory impulse response.
+    float left = -6.377174941007979e-06f, right = left;
+    processor.process(&left, &right, 1, 0.49f);
+    constexpr float expected = -1.1032297742019637e-08f;
+    check(std::abs(left - expected) < 1.0e-15f
+              && std::abs(right - expected) < 1.0e-15f,
+          "Aux3 Drive 49% preserves the reference decibel rounding");
+}
+
 void testDistortionHostBoundaryCleanup()
 {
     bsl::AuxDistortion processor;
@@ -4303,6 +4562,46 @@ void testDistortionHostBoundaryCleanup()
     left = right = 0;
     processor.process(&left, &right, 1, 0.5f);
     check(left == 0 && right == 0, "Aux3 host boundary clears tiny recursive filter tails");
+}
+
+void testDistortionReprepareInputGain()
+{
+    const auto response = [] {
+        return std::array<std::vector<float>, 2> { std::vector<float>{1},
+                                                 std::vector<float>{1} };
+    };
+    const auto firstSample = [](bsl::AuxDistortion& processor) {
+        float left = 0.001f, right = left;
+        processor.process(&left, &right, 1, 0.49f);
+        return left;
+    };
+    for (const std::size_t block : {64, 512})
+    {
+        bsl::AuxDistortion reference;
+        reference.prepare(44100, block);
+        reference.setResponse(response());
+        const auto cold = firstSample(reference);
+        reference.reset();
+        std::array<float, 512> left {}, right {};
+        // Whole silent FFT blocks settle only gain, leaving signal history zero.
+        for (std::size_t n = 0; n < 5120; n += block)
+            reference.process(left.data(), right.data(), block, 0.49f);
+        const auto settled = firstSample(reference);
+        check(settled > cold * 100.0f, "Aux3 startup control distinguishes a settled gain");
+
+        bsl::AuxDistortion processor;
+        processor.prepare(48000, block);
+        processor.setResponse(response());
+        processor.process(left.data(), right.data(), block, 0.49f);
+        processor.prepare(44100, block);
+        processor.reset(); // AudioEngine prepares, resets, then reloads the response.
+        processor.setResponse(response());
+        check(firstSample(processor) == settled,
+              "Aux3 preparation and response reload settle the previous input-gain target");
+        processor.reset();
+        check(firstSample(processor) == cold,
+              "Aux3 ordinary reset still starts the input-gain ramp at zero");
+    }
 }
 
 void testDistortionResponseLifecycleAndPartitioning()
@@ -4327,10 +4626,10 @@ void testDistortionResponseLifecycleAndPartitioning()
             && std::all_of(data[1].begin(), data[1].end(), [](float x) { return x == 0; });
     };
     Stereo reference;
-    for (const auto block : {17u, 128u, 511u})
+    for (const auto block : {17u, 64u, 128u, 511u})
     {
         bsl::AuxDistortion processor;
-        processor.prepare(48000);
+        processor.prepare(48000, block);
         processor.setResponse({std::vector<float>{0.1f, 0.02f}, std::vector<float>{0.12f, -0.01f}});
         auto data = signal();
         run(processor, data, block);
@@ -4347,7 +4646,7 @@ void testDistortionResponseLifecycleAndPartitioning()
         data = signal();
         run(processor, data, block);
         check(data == beforeReset, "Aux3 reset clears filter, gain and FFT history reproducibly");
-        processor.prepare(96000);
+        processor.prepare(96000, block);
         data = signal(); run(processor, data, block);
         check(isSilent(data), "rate changes cannot reuse an IR prepared for the old rate");
         processor.setResponse({std::vector<float>{1}, std::vector<float>{1, 2}});
@@ -4407,6 +4706,7 @@ int main()
     testNative44100LayerReleasePrecision();
     testNativeInputReleaseIndependentOfPadRelease();
     testNativeGlobalVoicePoolAndMonoOwnership();
+    testPendingSamePitchLayersUnderVoicePressure();
     testNativeVelocityAmplitude();
     testNativeVelocityPanPrecision();
     testMonoRetriggerAndOverlappingNoteOffs();
@@ -4449,7 +4749,10 @@ int main()
     testAuxGainTaperStartupAndRetrigger();
     testMainGainStartupAndRouting();
     testMainGainRetargeting();
+    testMainGainReprepare();
+    testMasterCompressorReprepare();
     testReferenceCompressorPowerRounding();
+    testReferenceDriveRounding();
     testMasterCompressorNeutralRangePreservesSignal();
     testNativeMasterCompressorSteadyState();
     testNativeMasterCompressorDynamicsAndStartup();
@@ -4457,6 +4760,7 @@ int main()
     testNativeMasterCrusherMappingAndAutomation();
     testNativePadCrusherMappingAndAutomation();
     testOverlappingVoicesSharePadPan();
+    testPadCompressorReferenceGrid();
     testNativePadCompressorSteadyStateAndSumming();
     testPadCompressorNeutralRangePreservesHeadroom();
     testPadCompressorLifecycleAndAutomation();
@@ -4486,7 +4790,9 @@ int main()
     testSharedEffectsIgnoreVoiceSubdivision();
     testAmbienceSendAutomationRamp();
     testDistortionSendIdleTransitionsAndAutomation();
+    testDistortionThresholdReferenceRounding();
     testDistortionHostBoundaryCleanup();
+    testDistortionReprepareInputGain();
     testDistortionResponseLifecycleAndPartitioning();
     testAudioCallbacksDoNotAllocateOnFirstOrLargerBlock();
     if (failures != 0)

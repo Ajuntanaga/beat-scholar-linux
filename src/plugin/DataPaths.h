@@ -5,7 +5,9 @@ namespace bsl {
 inline juce::File dataRoot()
 {
     const auto configured = juce::SystemStats::getEnvironmentVariable("XDG_DATA_HOME", "");
-    const auto base = juce::File::isAbsolutePath(configured)
+    // XDG requires an absolute path; juce::File::isAbsolutePath also accepts "~...",
+    // which would be expanded (or left relative) here, so test for a leading slash.
+    const auto base = configured.startsWithChar('/')
         ? juce::File(configured)
         : juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/share");
     return base.getChildFile("BeatScholarLinux");

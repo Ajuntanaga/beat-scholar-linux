@@ -249,6 +249,7 @@ private:
     juce::Slider defaultVelocity_;
     RoutingButton routing_;
     juce::Label title_;
+    std::unique_ptr<juce::Drawable> privateWordmark_;
     juce::Label status_;
     juce::TextButton preset_;
     juce::TextButton presetPrevious_;

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,6 +33,20 @@ with subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL,
         # Geometry fixtures require default state, not an installed startup
         # preset. Factory-loading tests create their own explicit XDG fixtures.
         with tempfile.TemporaryDirectory(prefix="beat-scholar-editor-data-") as data_home:
+            # Explicit local reference runs only; CI uses the source-only fallback.
+            for variable, name in (("BSL_TEST_WORDMARK_FILE", "BeatScholarWordmark.svg"),
+                                   ("BSL_TEST_ABOUT_FILE", "ModalicsWordmark.svg")):
+                if artwork := os.environ.get(variable):
+                    target = Path(data_home) / "BeatScholarLinux/Private" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(artwork, target)
+            if artwork_directory := os.environ.get("BSL_TEST_DRUM_ARTWORK_DIR"):
+                for pad in range(16):
+                    artwork = Path(artwork_directory) / f"pad-{pad:02}.svg"
+                    if artwork.is_file():
+                        target = Path(data_home) / "BeatScholarLinux/Private/Drums" / artwork.name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(artwork, target)
             # Exercise the built-in chooser on workstations with zenity/kdialog
             # installed too. JUCE discovers them via `which`; scope this shim
             # to the test process so real plugin file pickers stay native.
@@ -40,8 +55,12 @@ with subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL,
             which = test_bin / "which"
             which.write_text('#!/bin/sh\ncase "$1" in zenity|kdialog) exit 1;; esac\nexec /usr/bin/which "$@"\n')
             which.chmod(0o755)
+            launcher = test_bin / "xdg-open"
+            launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$BSL_TEST_OPEN_LOG"\nexit 0\n')
+            launcher.chmod(0o755)
             result = subprocess.run(sys.argv[1:], timeout=180,
                                     env={**os.environ, "BSL_ISOLATED_GUI_TESTS": "1",
+                                         "BSL_TEST_OPEN_LOG": str(Path(data_home) / "opened-url"),
                                          "PATH": str(test_bin) + os.pathsep + os.environ.get("PATH", ""),
                                          "XDG_DATA_HOME": data_home})
     finally:

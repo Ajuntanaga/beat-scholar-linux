@@ -1,5 +1,7 @@
+#include "core/PadPan.h"
 #include "audio/AudioEngine.h"
 #include "audio/CompressorPower.h"
+#include "audio/DriveTaper.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,19 +39,6 @@ float auxiliarySendGain(float amount)
     // equivalent decibel taper rounds differently before nonlinear effects.
     constexpr float skew = 0.501716673374176f;
     return amount > 0.0f ? std::exp(std::log(amount) / skew) : 0.0f;
-}
-
-float padDriveAmount(float gainDb)
-{
-    constexpr float span = 14.848933219909668f;
-    constexpr float skew = 0.4316939115524292f;
-    const float linear = std::pow(10.0f, std::clamp(gainDb, 0.0f, 24.0f) * 0.05f);
-    const float normalized = std::clamp(std::pow((linear - 1.0f) / span, skew), 0.0f, 1.0f);
-    // Native restoration passes through the normalized setter before the DSP
-    // getter. Preserve its exp/log inverse and float rounding on that path.
-    const float restored = normalized > 0.0f
-        ? 1.0f + span * std::exp(std::log(normalized) / skew) : 1.0f;
-    return std::clamp(std::pow((restored - 1.0f) / span, skew), 0.0f, 1.0f);
 }
 
 struct CrushParameters
@@ -108,6 +97,7 @@ PadPlaybackSettings makePadPlaybackSettings(const PadState& state) noexcept
     settings.layerInputGain = 1.9952623844146729f; // Captured native float: 0x3fff64c2.
     settings.outputTrim = 0.3f;
     settings.pan = state.pan;
+    settings.importedPanNormalized = state.importedPanNormalized;
     settings.attackSeconds = state.attackSeconds;
     settings.decaySeconds = state.decaySeconds;
     settings.sustainLevel = state.sustainLevel;
@@ -229,11 +219,15 @@ void AudioEngine::Compressor::process(float& left, float& right) noexcept
 
 void AudioEngine::prepare(double newSampleRate, std::size_t maximumBlockSize)
 {
+    // Construct the logarithm anchors before any real-time Drive updates.
+    (void) padGainLog(0.5f);
     if (std::isfinite(newSampleRate) && newSampleRate > 0.0)
         sampleRate_ = newSampleRate;
-    distortion_.prepare(sampleRate_);
+    distortion_.prepare(sampleRate_, maximumBlockSize);
     for (auto& send : distortionSends_)
         send.assign(std::max<std::size_t>(1, maximumBlockSize), 0.0f);
+    for (auto& channel : padDry_)
+        channel.assign(std::max<std::size_t>(1, maximumBlockSize), 0.0f);
     settings_.fill({});
     master_ = {};
     const auto delayLength = std::max<std::size_t>(2, static_cast<std::size_t>(sampleRate_ * 0.5));
@@ -243,7 +237,22 @@ void AudioEngine::prepare(double newSampleRate, std::size_t maximumBlockSize)
     masterEchoRight_.assign(delayLength, 0.0f);
     padDelaySendLeft_.assign(std::max<std::size_t>(1, maximumBlockSize), 0.0f);
     padDelaySendRight_.assign(padDelaySendLeft_.size(), 0.0f);
+    // Repreparing the original settles its previous target; ordinary reset
+    // preserves the ramp. A fresh engine still starts from its zero target.
+    masterGain_ = { masterGain_.target, masterGain_.target };
+    const auto compressorAmount = masterCompressor_.amount.target;
+    const auto compressorGain = masterCompressor_.gain.target;
+    const auto distortionReturn = distortionReturn_.target;
+    const auto ambienceReturn = ambienceReturn_.target;
+    const auto roomReturn = roomReturn_.target;
     reset();
+    // These ramps reset during a transport reset, but preparation settles
+    // their independent targets before accepting settings at the new rate.
+    masterCompressor_.amount = { compressorAmount, compressorAmount };
+    masterCompressor_.gain = { compressorGain, compressorGain };
+    distortionReturn_ = { distortionReturn, distortionReturn };
+    ambienceReturn_ = { ambienceReturn, ambienceReturn };
+    roomReturn_ = { roomReturn, roomReturn };
 }
 
 void AudioEngine::reset()
@@ -345,7 +354,11 @@ void AudioEngine::setPadSettings(std::size_t padIndex, PadPlaybackSettings setti
     settings.damp = std::clamp(settings.damp, 0.0f, 1.0f);
     // The native Tune parameter is integer-valued, with nearest-even rounding.
     settings.pitchSemitones = std::nearbyint(std::clamp(settings.pitchSemitones, -12.0f, 12.0f));
-    settings.fineCents = std::clamp(settings.fineCents, -100.0f, 100.0f);
+    // Native Fine snaps on a 0.01-cent grid anchored at -100.
+    // Preserve float offset arithmetic; decimal cents change the playback rate.
+    settings.fineCents = std::clamp(-100.0f + 0.01f * std::floor(
+        (std::clamp(settings.fineCents, -100.0f, 100.0f) + 100.0f) / 0.01f + 0.5f),
+        -100.0f, 100.0f);
     settings.highPass = std::clamp(settings.highPass, 0.0f, 1.0f);
     settings.cutoff = std::clamp(settings.cutoff, 0.0f, 1.0f);
     settings.resonance = std::clamp(settings.resonance, 0.0f, 1.0f);
@@ -354,7 +367,9 @@ void AudioEngine::setPadSettings(std::size_t padIndex, PadPlaybackSettings setti
         : std::clamp(settings.driveGainDb, -60.0f, 60.0f);
     settings.distortionMix = std::clamp(settings.distortionMix, 0.0f, 1.0f);
     settings.distortionDrive = std::clamp(settings.distortionDrive, 0.0f, 1.0f);
-    settings.compression = std::clamp(settings.compression, 0.0f, 1.0f);
+    // Original pad parameter snaps to hundredths with float multiplication.
+    settings.compression = std::floor(
+        std::clamp(settings.compression, 0.0f, 1.0f) / 0.01f + 0.5f) * 0.01f;
     settings.crush = std::clamp(settings.crush, 0.0f, 1.0f);
     settings.reverb = std::clamp(settings.reverb, 0.0f, 1.0f);
     settings.room = std::clamp(settings.room, 0.0f, 1.0f);
@@ -369,6 +384,9 @@ void AudioEngine::setMasterSettings(MasterPlaybackSettings settings) noexcept
     settings.resonance = std::clamp(settings.resonance, 0.0f, 1.0f);
     settings.delay = std::clamp(settings.delay, 0.0f, 1.0f);
     settings.distortionReturn = std::clamp(settings.distortionReturn, 0.0f, 1.0f);
+    // Native shared DistDrive rounds on a float hundredth grid.
+    settings.distortionDrive = std::floor(
+        std::clamp(settings.distortionDrive, 0.0f, 1.0f) / 0.01f + 0.5f) * 0.01f;
     settings.roomReturn = std::clamp(settings.roomReturn, 0.0f, 1.0f);
     settings.reverbReturn = std::clamp(settings.reverbReturn, 0.0f, 1.0f);
     settings.distortion = std::clamp(settings.distortion, 0.0f, 1.0f);
@@ -463,14 +481,23 @@ void AudioEngine::startVoice(std::uint8_t midiNote, float velocity, std::size_t 
                 voice.keyDown = false;
                 voice.releasing = true;
             }
-    if (std::none_of(voices_.begin(), voices_.end(),
-                     [pad](const Voice& voice) { return voice.active && voice.pad == pad; }))
-        padDspResetPending_[pad] = true;
     if (settings_[pad].mono)
         for (auto& voice : voices_)
             if (voice.pad == pad)
                 voice.active = false;
     auto& voice = findVoiceToStart(pad);
+    // The original removes the stolen voice before registering its replacement.
+    // Replacing a pad's last voice therefore starts a fresh pad DSP lifetime.
+    if (std::none_of(voices_.begin(), voices_.end(),
+                     [pad, &voice](const Voice& other) {
+                         return &other != &voice && other.active && other.pad == pad;
+                     }))
+        padDspResetPending_[pad] = true;
+    // Simultaneous note-ons queued into a reused native outer voice survive
+    // until its inner sampler renders. Eight inner slots hold four layer pairs.
+    const auto pendingLayerPairs = voice.active && voice.pad == pad
+        && voice.elapsedFrames == 0 && !settings_[pad].mono
+        ? std::min(std::size_t { 4 }, voice.pendingLayerPairs + 1) : std::size_t { 1 };
     // c97811 resets the native LPF on note start, but preserves the HPF. Its
     // history belongs to this global voice, even when reassigned to another pad.
     const auto highPassLeft = voice.highPassLeft;
@@ -481,6 +508,7 @@ void AudioEngine::startVoice(std::uint8_t midiNote, float velocity, std::size_t 
     const auto crushRight = voice.crushRight;
     const auto crushFramesElapsed = voice.crushFramesElapsed;
     voice = {};
+    voice.pendingLayerPairs = pendingLayerPairs;
     voice.highPassLeft = highPassLeft;
     voice.highPassRight = highPassRight;
     voice.crushLeft = crushLeft;
@@ -653,11 +681,14 @@ void AudioEngine::renderRange(AudioBlock& output, std::size_t start, std::size_t
 void AudioEngine::endBlock(AudioBlock& output) noexcept
 {
     if (effectsEnd_ > effectsStart_)
+    {
+        renderPads(output, effectsStart_, effectsEnd_);
         renderEffects(output, effectsStart_, effectsEnd_);
+    }
     effectsStart_ = effectsEnd_;
 }
 
-void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std::size_t end) noexcept
+void AudioEngine::renderPreparedRange(AudioBlock&, std::size_t start, std::size_t end) noexcept
 {
     for (auto& send : ambienceSends_)
         std::fill_n(send.begin() + (start - effectsStart_), end - start, 0.0f);
@@ -681,29 +712,6 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
     {
         const auto& padSamples = samples_[pad];
         const auto& settings = settings_[pad];
-        // Aux4 ramps from zero over 100 ms, including silent time before a hit.
-        // It is independent of per-voice and idle-to-active resets.
-        auto& auxGain = padAuxGains_[pad];
-        auxGain.setTarget(auxiliarySendGain(settings.auxGain),
-                          static_cast<std::size_t>(sampleRate_ * 0.1));
-        auto& distortionSend = padDistortionSends_[pad];
-        distortionSend.setTarget(settings.independentDistortion
-                                     ? auxiliarySendGain(settings.distortionMix) : 0.0f,
-                                 static_cast<std::size_t>(sampleRate_ * 0.1));
-        // Original changing-send captures require a 100 ms gain ramp;
-        // fixed sends retain the measured -12 dB per halving taper.
-        auto& roomSend = padRoomSends_[pad];
-        auto& reverbSend = padReverbSends_[pad];
-        roomSend.setTarget(auxiliarySendGain(settings.room), static_cast<std::size_t>(sampleRate_ * 0.1));
-        reverbSend.setTarget(auxiliarySendGain(settings.reverb), static_cast<std::size_t>(sampleRate_ * 0.1));
-        const std::size_t target = routingMode_ == RoutingMode::stereo ? 0 : 2 + pad * 2;
-        if (target + 1 >= output.size())
-        {
-            for (std::size_t frame = start; frame < end; ++frame)
-            { auxGain.next(); distortionSend.next(); roomSend.next(); reverbSend.next(); }
-            continue;
-        }
-
         std::array<Voice*, voiceCount> padVoiceStorage {};
         std::size_t padVoiceCount = 0;
         for (auto& voice : voices_)
@@ -719,17 +727,17 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                        ? std::exp(std::log(amount) / 1.0034332275390625f) : 0.0f;
         };
         const float layerAngle = std::clamp(settings.layerMix, 0.0f, 1.0f) * halfPi;
+        // Round double cosine to float: matches all 101 snapped native mix
+        // positions; cosf differs at 0.88 and the HPF amplifies that one ULP.
         const float layerWeights[] {
-            layerWeight(std::sin(layerAngle)), layerWeight(std::cos(layerAngle))
+            layerWeight(std::sin(layerAngle)),
+            layerWeight(static_cast<float>(std::cos(static_cast<double>(layerAngle))))
         };
-        // Original captures snap the initial pan, then ramp normalized pan
-        // over 50 ms before converting it to equal-power channel gains.
-        auto& pan = padPans_[pad];
-        const float normalizedPan = (settings.pan + 1.0f) * 0.5f;
-        pan.setTarget(normalizedPan, static_cast<std::size_t>(sampleRate_ * 0.05));
-
+        // Native pitch consumes Fine's normalized float before converting to
+        // semitones in double. Dividing cents directly loses that rounding.
+        const float normalizedFine = (settings.fineCents + 100.0f) / 200.0f;
         const double semitones = static_cast<double>(settings.pitchSemitones)
-                                 + static_cast<double>(settings.fineCents) / 100.0;
+                                 + (2.0 * static_cast<double>(normalizedFine) - 1.0);
         const double pitchRatio = std::pow(2.0, semitones / 12.0);
         const float attackSeconds = settings.attackSeconds > 0.0f
                                         ? settings.attackSeconds
@@ -836,23 +844,6 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                 }
             }
         }
-        auto& compressor = padCompressors_[pad];
-        compressor.setAmount(settings.compression, sampleRate_);
-        auto& padGain = padGains_[pad];
-        padGain.setTarget(settings.gain, static_cast<std::size_t>(sampleRate_ * 0.1));
-        if (padDspResetPending_[pad])
-        {
-            // Native c7f800/c7a000 snaps only on idle-to-active transitions.
-            compressor.snap(settings.compression);
-            padGain = { settings.gain, settings.gain };
-            pan = { normalizedPan, normalizedPan };
-            // Native c921ac snaps send smoothers on this transition too;
-            // c929cb still ramps parameter changes while the pad is active.
-            distortionSend = { distortionSend.target, distortionSend.target };
-            roomSend = { roomSend.target, roomSend.target };
-            reverbSend = { reverbSend.target, reverbSend.target };
-            padDspResetPending_[pad] = false;
-        }
         const auto crusher = crushParameters(settings.crush);
         std::array<bool, voiceCount> finishedSamples {};
         for (std::size_t frame = start; frame < end; ++frame)
@@ -948,10 +939,15 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                     // Gated voices sustain; Length belongs to the One Shot envelope.
                     const float lengthEnvelope = settings.lengthEnvelopeEnabled && voice.oneShotEnvelope
                         ? voice.lengthEnvelope : 1.0f;
+                    voice.retainedInputLevel = std::max(0.0f,
+                        voice.retainedInputLevel - voice.retainedInputStep);
+                    const float retainedEnvelope = voice.pendingLayerPairs > 1
+                        ? lengthEnvelope * voice.retainedInputLevel : 0.0f;
                     const float inputEnvelope = lengthEnvelope * releaseInputGain;
                     float left = 0.0f;
                     float right = 0.0f;
                     bool anyLayerPlaying = false;
+                    std::array<float, 2> layerLeft {}, layerRight {}, retainedLeft {}, retainedRight {};
                     // An empty native layer remains silent; it does not normalize
                     // the other layer back to unity. Single-sample previews bypass mixing.
                     for (std::size_t layer = 0; layer < 2; ++layer)
@@ -960,7 +956,7 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                         if (!sample.isValid())
                             continue;
                         if (voice.positions[layer] > 1.0
-                            || inputEnvelope <= 0.0f)
+                            || (inputEnvelope <= 0.0f && retainedEnvelope <= 0.0f))
                             continue;
                         const float weight = !layeredSamples_[voice.pad] ? 1.0f
                             : layerWeights[layer];
@@ -991,14 +987,27 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                         // Each native layer applies its envelope and Volume
                         // before summing into HPF, Drive and the other inserts.
                         const float layerGain = weight * settings.layerInputGain;
-                        left += (sourceLeft * inputEnvelope) * layerGain;
-                        right += (sourceRight * inputEnvelope) * layerGain;
+                        layerLeft[layer] = (sourceLeft * inputEnvelope) * layerGain;
+                        layerRight[layer] = (sourceRight * inputEnvelope) * layerGain;
+                        retainedLeft[layer] = (sourceLeft * retainedEnvelope) * layerGain;
+                        retainedRight[layer] = (sourceRight * retainedEnvelope) * layerGain;
                         voice.positions[layer] = voice.positions[layer] >= 1.0 ? 2.0
                             : std::min(1.0, voice.positions[layer]
                                 + (1.0 / sampleRate_)
                                     / (static_cast<double>(sample.length()) / sample.sampleRate)
                                     * pitchRatio);
                         anyLayerPlaying = true;
+                    }
+                    for (std::size_t pair = 1; pair < voice.pendingLayerPairs; ++pair)
+                        for (std::size_t layer = 0; layer < 2; ++layer)
+                        {
+                            left += retainedLeft[layer];
+                            right += retainedRight[layer];
+                        }
+                    for (std::size_t layer = 0; layer < 2; ++layer)
+                    {
+                        left += layerLeft[layer];
+                        right += layerRight[layer];
                     }
                     // The native outer voice runs its inserts over the remainder
                     // of the current render span after the sampler finishes.
@@ -1083,8 +1092,105 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
             // Original UI RMS is pre gain/compression. Its position relative
             // to pan is not yet established; retain a pre-pan tap here.
             padGlowEnergy_[pad] += dryLeft * dryLeft;
+            padDry_[pad * 2][frame - effectsStart_] = dryLeft;
+            padDry_[pad * 2 + 1][frame - effectsStart_] = dryRight;
+        }
+        for (auto* voice : padVoices)
+        {
+            // Once the outer output envelope is silent, native cleanup releases
+            // surviving inner layers at this render-span boundary.
+            if (voice->pendingLayerPairs > 1 && voice->retainedInputStep == 0.0f
+                && voice->releasing && voice->releaseOutputRemaining <= 0.0f)
+                voice->retainedInputStep = (voice->retainedInputLevel
+                    / static_cast<float>(sampleRate_)) / 0.1f;
+            // Native layers retire at the end of the span in which normalized
+            // phase reaches one. The endpoint can repeat inside that span, but
+            // must not leak into the next span, even if another layer survives.
+            bool anyLayerRemaining = false;
+            for (std::size_t layer = 0; layer < padSamples.size(); ++layer)
+            {
+                if (voice->positions[layer] >= 1.0)
+                    voice->positions[layer] = 2.0;
+                anyLayerRemaining |= padSamples[layer].isValid()
+                    && voice->positions[layer] < 1.0;
+            }
+            if (!anyLayerRemaining
+                || finishedSamples[static_cast<std::size_t>(voice - voices_.data())])
+                voice->active = false;
+            if (settings.highPassEnabled)
+                for (auto* state : { &voice->highPassLeft, &voice->highPassRight })
+                    for (auto& value : *state)
+                        if (std::abs(value) <= 1.0e-8f)
+                            value = 0.0f;
+        }
+    }
+
+}
+
+void AudioEngine::renderPads(AudioBlock& output, std::size_t start, std::size_t end) noexcept
+{
+    constexpr float halfPi = 1.57079632679489661923f;
+    const bool hasSolo = std::any_of(settings_.begin(), settings_.end(), [](const auto& settings) {
+        return settings.solo;
+    });
+    for (std::size_t pad = 0; pad < padCount; ++pad)
+    {
+        const auto& settings = settings_[pad];
+        const bool audible = !settings.muted && (!hasSolo || settings.solo);
+        // Aux4 ramps from zero over 100 ms, including silent time before a hit.
+        // It is independent of per-voice and idle-to-active resets.
+        auto& auxGain = padAuxGains_[pad];
+        auxGain.setTarget(auxiliarySendGain(settings.auxGain),
+                          static_cast<std::size_t>(sampleRate_ * 0.1));
+        auto& distortionSend = padDistortionSends_[pad];
+        distortionSend.setTarget(settings.independentDistortion
+                                     ? auxiliarySendGain(settings.distortionMix) : 0.0f,
+                                 static_cast<std::size_t>(sampleRate_ * 0.1));
+        // Original changing-send captures require a 100 ms gain ramp;
+        // fixed sends retain the measured -12 dB per halving taper.
+        auto& roomSend = padRoomSends_[pad];
+        auto& reverbSend = padReverbSends_[pad];
+        roomSend.setTarget(auxiliarySendGain(settings.room), static_cast<std::size_t>(sampleRate_ * 0.1));
+        reverbSend.setTarget(auxiliarySendGain(settings.reverb), static_cast<std::size_t>(sampleRate_ * 0.1));
+        const std::size_t target = routingMode_ == RoutingMode::stereo ? 0 : 2 + pad * 2;
+        if (target + 1 >= output.size())
+        {
+            for (std::size_t frame = start; frame < end; ++frame)
+            { auxGain.next(); distortionSend.next(); roomSend.next(); reverbSend.next(); }
+            continue;
+        }
+
+        // Original captures snap the initial pan, then ramp normalized pan
+        // over 50 ms before converting it to equal-power channel gains.
+        auto& pan = padPans_[pad];
+        const float normalizedPan = normalizedPadPan(settings.pan, settings.importedPanNormalized);
+        pan.setTarget(normalizedPan, static_cast<std::size_t>(sampleRate_ * 0.05));
+
+        auto& compressor = padCompressors_[pad];
+        compressor.setAmount(settings.compression, sampleRate_);
+        auto& padGain = padGains_[pad];
+        padGain.setTarget(settings.gain, static_cast<std::size_t>(sampleRate_ * 0.1));
+        if (padDspResetPending_[pad])
+        {
+            // Apply lifetime resets to the complete host-block pad mix,
+            // including samples rendered before the triggering MIDI event.
+            compressor.snap(settings.compression);
+            padGain = { settings.gain, settings.gain };
+            pan = { normalizedPan, normalizedPan };
+            // Native c921ac snaps send smoothers on this transition too;
+            // c929cb still ramps parameter changes while the pad is active.
+            distortionSend = { distortionSend.target, distortionSend.target };
+            roomSend = { roomSend.target, roomSend.target };
+            reverbSend = { reverbSend.target, reverbSend.target };
+            padDspResetPending_[pad] = false;
+        }
+        for (std::size_t frame = start; frame < end; ++frame)
+        {
+            float dryLeft = padDry_[pad * 2][frame - effectsStart_];
+            float dryRight = padDry_[pad * 2 + 1][frame - effectsStart_];
             const float panAngle = pan.next() * halfPi;
-            dryLeft *= std::cos(panAngle);
+            // Native pan rounds double cosine to float; cosf differs at .88.
+            dryLeft *= static_cast<float>(std::cos(static_cast<double>(panAngle)));
             dryRight *= std::sin(panAngle);
 
             // Pad volume follows the compressor; its detector sees the fixed boost.
@@ -1128,30 +1234,7 @@ void AudioEngine::renderPreparedRange(AudioBlock& output, std::size_t start, std
                 padDelaySendRight_[frame - effectsStart_] += dryRight * settings.delay;
             }
         }
-        for (auto* voice : padVoices)
-        {
-            // Native layers retire at the end of the span in which normalized
-            // phase reaches one. The endpoint can repeat inside that span, but
-            // must not leak into the next span, even if another layer survives.
-            bool anyLayerRemaining = false;
-            for (std::size_t layer = 0; layer < padSamples.size(); ++layer)
-            {
-                if (voice->positions[layer] >= 1.0)
-                    voice->positions[layer] = 2.0;
-                anyLayerRemaining |= padSamples[layer].isValid()
-                    && voice->positions[layer] < 1.0;
-            }
-            if (!anyLayerRemaining
-                || finishedSamples[static_cast<std::size_t>(voice - voices_.data())])
-                voice->active = false;
-            if (settings.highPassEnabled)
-                for (auto* state : { &voice->highPassLeft, &voice->highPassRight })
-                    for (auto& value : *state)
-                        if (std::abs(value) <= 1.0e-8f)
-                            value = 0.0f;
-        }
     }
-
 }
 
 void AudioEngine::renderEffects(AudioBlock& output, std::size_t start, std::size_t end) noexcept
@@ -1205,8 +1288,10 @@ void AudioEngine::renderEffects(AudioBlock& output, std::size_t start, std::size
             const float high = (input - (g + inverseQ) * state[0] - state[1]) * h;
             const float band = g * high + state[0];
             const float low = g * band + state[1];
-            state[0] = 2.0f * band - state[0];
-            state[1] = 2.0f * low - state[1];
+            // Preserve native TPT rounding: algebraic old-state subtraction
+            // differs from these sums in the controlled master-filter replay.
+            state[0] = band + g * high;
+            state[1] = low + g * band;
             input = low;
         }
         return input;

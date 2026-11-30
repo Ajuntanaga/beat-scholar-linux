@@ -25,12 +25,13 @@ int main(int argc, char** argv)
     const juce::File output(argc > 1 ? argv[1] : "/tmp/beat-scholar-factory-playback");
     if (output.createDirectory().failed()) return 1;
     const juce::String mode = argc > 2 ? argv[2] : "";
-    bool requireAmbience = false, exportStates = false, statesOnly = false;
+    bool requireAmbience = false, exportStates = false, statesOnly = false, exportMidi = false;
     juce::String selectedPreset;
     for (int index = 3; index < argc; ++index)
     {
         const juce::String option(argv[index]);
         if (option == "--require-ambience") requireAmbience = true;
+        else if (option == "--export-midi") exportMidi = true;
         else if (option == "--export-states") exportStates = true;
         else if (option == "--states-only") { statesOnly = true; exportStates = true; }
         else if (option == "--preset" && index + 1 < argc) selectedPreset = argv[++index];
@@ -138,6 +139,7 @@ int main(int argc, char** argv)
                 std::size_t midiNotes = 0, clipped = 0;
                 juce::AudioBuffer<float> buffer(processor->getTotalNumOutputChannels(), 64);
                 juce::MidiBuffer midi;
+                juce::Array<juce::var> midiTrace;
                 for (std::int64_t frame = 0; frame < totalFrames; frame += 64)
                 {
                     const int frames = static_cast<int>(std::min<std::int64_t>(64, totalFrames - frame));
@@ -145,7 +147,18 @@ int main(int argc, char** argv)
                     midi.clear();
                     processor->processBlock(buffer, midi);
                     for (const auto event : midi)
-                        midiNotes += event.getMessage().isNoteOn();
+                    {
+                        const auto message = event.getMessage();
+                        midiNotes += message.isNoteOn();
+                        if (exportMidi && message.isNoteOn())
+                        {
+                            auto* row = new juce::DynamicObject();
+                            row->setProperty("sample", static_cast<juce::int64>(frame + event.samplePosition));
+                            row->setProperty("note", message.getNoteNumber());
+                            row->setProperty("velocity", static_cast<int>(message.getVelocity()));
+                            midiTrace.add(juce::var(row));
+                        }
+                    }
                     for (int channel = 0; channel < 2; ++channel)
                         for (int sample = 0; sample < frames; ++sample)
                         {
@@ -158,6 +171,9 @@ int main(int argc, char** argv)
                 }
                 if (!finiteAudio) { reportFailure("Non-finite audio"); continue; }
                 const double rms = std::sqrt(sumSquares / (static_cast<double>(totalFrames) * 2.0));
+                if (exportMidi && !output.getChildFile(stem + "-pattern-"
+                    + juce::String(static_cast<int>(patternIndex)) + "-" + juce::String(rate)
+                    + "-midi.json").replaceWithText(juce::JSON::toString(juce::var(midiTrace)))) return 1;
                 const bool expectedAudio = processor->projectState().global.samplerEnabled && midiNotes > 0;
                 const bool missingNotes = allPatterns && expectedNotes && midiNotes == 0;
                 const bool failed = missingNotes || (allPresets ? (expectedAudio && rms < 1.0e-5)

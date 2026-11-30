@@ -175,7 +175,7 @@ PatternPlaybackPlan SequencerPlayback::preparePattern(const PatternState& patter
                 {
                     const auto& slice = slices[index];
                     if (!slice.enabled) continue;
-                    const double start = beatStart + (static_cast<double>(index) / static_cast<double>(slices.size())) * beatLength;
+                    const double start = beatStart + lane.beats[beatIndex].startFraction(index) * beatLength;
                     steps.push_back({ start, start + step * 0.98, laneIndex, slice.padIndex,
                         static_cast<std::uint8_t>(std::clamp(std::lround(static_cast<double>(slice.velocity) * 127.0), 1L, 127L)), beatIndex, index });
                 }
@@ -268,8 +268,12 @@ std::size_t SequencerPlayback::renderVisualBatch(const ProjectState& project,
         const double increment = 1.0 / ((frame.sampleRate * 60.0) / frame.bpm);
         const double host = std::isfinite(frame.quarterNotePosition) ? frame.quarterNotePosition
             : static_cast<double>(frame.absoluteSampleStart) / frame.sampleRate * frame.bpm / 60.0;
-        const double origin = std::isfinite(frame.patternPhaseQuarterNotes)
-            ? host - frame.patternPhaseQuarterNotes : 0.0;
+        // Preserve the scheduler origin: reconstructing it from phase loses
+        // precision and moves exact sample-boundary events after a switch.
+        const double origin = std::isfinite(frame.patternOriginQuarterNotes)
+            ? frame.patternOriginQuarterNotes
+            : (std::isfinite(frame.patternPhaseQuarterNotes)
+                ? host - frame.patternPhaseQuarterNotes : 0.0);
         const auto timeline = [&](int index) {
             return host + static_cast<double>(index) * increment - origin;
         };
@@ -331,8 +335,8 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
     if (!cursor.started) initial_ = notes_;
     auto notes = initial_;
     std::size_t count = 0, ordinal = 0, remaining = 0;
-    const auto emit = [&](int offset, std::uint8_t pitch, std::uint8_t velocity, std::uint8_t pad, std::size_t laneIndex, std::uint8_t channel, std::uint8_t releaseVelocity = 0, std::size_t beatIndex = 0, std::size_t sliceIndex = 0) {
-        PlaybackEvent candidate { { offset, pitch, velocity, channel, pad, 0 }, ordinal++, laneIndex, releaseVelocity, beatIndex, sliceIndex };
+    const auto emit = [&](int offset, std::uint8_t pitch, std::uint8_t velocity, std::uint8_t pad, std::size_t laneIndex, std::uint8_t channel, std::uint8_t releaseVelocity = 0, std::size_t beatIndex = 0, std::size_t sliceIndex = 0, bool orphanRelease = false) {
+        PlaybackEvent candidate { { offset, pitch, velocity, channel, pad, 0 }, ordinal++, laneIndex, releaseVelocity, beatIndex, sliceIndex, orphanRelease };
         if (cursor.started && candidate <= cursor.after) return;
         ++remaining;
         if (count < destination.size())
@@ -352,16 +356,54 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
         && std::isfinite(frame.sampleRate) && frame.sampleRate > 0
         && std::isfinite(frame.bpm) && frame.bpm > 0 && frame.blockSize > 0
         && hostPositionUsable(frame);
+    bool retainNoteOwnership = false;
+    double nextRunStart = 0.0;
     if (playing)
     {
         const auto& pattern = project.patterns[patternIndex];
         const double increment = 1.0 / ((frame.sampleRate * 60.0) / frame.bpm);
         const double host = std::isfinite(frame.quarterNotePosition) ? frame.quarterNotePosition
             : static_cast<double>(frame.absoluteSampleStart) / frame.sampleRate * frame.bpm / 60.0;
-        const double origin = std::isfinite(frame.patternPhaseQuarterNotes)
-            ? host - frame.patternPhaseQuarterNotes : 0.0;
+        // Preserve the scheduler origin: reconstructing it from phase loses
+        // precision and moves exact sample-boundary events after a switch.
+        const double origin = std::isfinite(frame.patternOriginQuarterNotes)
+            ? frame.patternOriginQuarterNotes
+            : (std::isfinite(frame.patternPhaseQuarterNotes)
+                ? host - frame.patternPhaseQuarterNotes : 0.0);
         const auto timeline = [&](int index) { return host + static_cast<double>(index) * increment - origin; };
         const double first = timeline(0), last = timeline(frame.blockSize - 1);
+        const double duration = pattern.durationInQuarterNotes();
+        nextRunStart = std::fmod(first, duration);
+        // The original flushes on a rewind from the preceding monotonic run's
+        // START phase. A loop alone is insufficient: even a tiny positive
+        // remainder rewinds when the incoming pattern starts at zero. Preserve
+        // the exact timeline arithmetic (Fresh Cakes / This DJ Sucks captures).
+        retainNoteOwnership = patternId_ && *patternId_ != pattern.runtimeId
+            && previousRunStart_ <= nextRunStart;
+        if (patternId_ && *patternId_ != pattern.runtimeId && !retainNoteOwnership)
+            for (std::size_t lane = 0; lane < notes.size(); ++lane)
+                for (std::size_t pitch = 0; pitch < notes[lane].size(); ++pitch)
+                {
+                    auto& note = notes[lane][pitch];
+                    if (note.state == 1) continue;
+                    emit(0, static_cast<std::uint8_t>(pitch), 0, note.pad, lane,
+                         note.channel, note.velocity, 0, 0, true);
+                    note.state = 1;
+                }
+        // A callback may contain several monotonic runs. Remember the first
+        // sample of the last run, including a one-sample run at the block end.
+        const double finalCycleOrigin = std::floor(last / duration) * duration;
+        if (finalCycleOrigin > 0.0 && finalCycleOrigin > first)
+        {
+            int low = 0, high = frame.blockSize - 1;
+            while (low < high)
+            {
+                const int middle = low + (high - low) / 2;
+                if (timeline(middle) < finalCycleOrigin) low = middle + 1;
+                else high = middle;
+            }
+            nextRunStart = std::fmod(timeline(low), duration);
+        }
         const auto offset = [&](double position, double cycleOrigin = 0.0) {
             // Adjacent native timeline intervals are lower-inclusive. Binary
             // search preserves their arithmetic instead of rounding position*SPQ.
@@ -377,7 +419,6 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
             if (low < frame.blockSize - 1 && timeline(low) < cycleOrigin) ++low;
             return low;
         };
-        const double duration = pattern.durationInQuarterNotes();
         const double swing = std::isfinite(frame.swingPercent) ? frame.swingPercent : project.global.swingPercent;
         const auto warp = [&](double position) {
             return Sequencer::applySwing(position, swing, frame.swingReference.value_or(project.global.swingReference));
@@ -400,7 +441,15 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
                 auto& note = notes[laneIndex][pitch];
                 const auto on = [&](double position, double cycleOrigin = 0.0) {
                     const int sample = offset(position, cycleOrigin);
-                    if (note.state != 1) emit(sample, pitch, 0, note.pad, laneIndex, note.channel, note.velocity);
+                    if (note.state != 1)
+                    {
+                        // At a loop boundary, a carried note not visited in this
+                        // callback has lost its gate. Release before retrigger,
+                        // as in the original DaasSeven 256/512-frame captures.
+                        const bool orphan = note.state == 2 && cycleStart > first;
+                        emit(orphan ? 0 : sample, pitch, 0, note.pad, laneIndex,
+                            note.channel, note.velocity, 0, 0, orphan);
+                    }
                     const auto channel = project.global.midiChannelForLane(laneIndex);
                     emit(sample, pitch, step.velocity, step.pad, laneIndex, channel, 0, step.beatIndex, step.sliceIndex);
                     note = { 0, step.pad, step.velocity, channel };
@@ -423,7 +472,8 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
         if (playing && note.state == 0) note.state = 2;
         else if (note.state != 1)
         {
-            emit(0, static_cast<std::uint8_t>(pitch), 0, note.pad, laneIndex, note.channel, note.velocity);
+            // Switches without a phase rewind keep incoming step order before cleanup.
+            emit(0, static_cast<std::uint8_t>(pitch), 0, note.pad, laneIndex, note.channel, note.velocity, 0, 0, !retainNoteOwnership);
             note.state = 1;
         }
     }
@@ -431,7 +481,13 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
     if (count != 0) cursor.after = destination[count - 1];
     cursor.started = true;
     cursor.exhausted = remaining <= destination.size();
-    if (cursor.exhausted) notes_ = notes;
+    if (cursor.exhausted)
+    {
+        notes_ = notes;
+        previousRunStart_ = nextRunStart;
+        if (playing) patternId_ = project.patterns[patternIndex].runtimeId;
+        else patternId_.reset();
+    }
     return count;
 }
 

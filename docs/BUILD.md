@@ -65,7 +65,11 @@ host session before replacing one used by an open project.
 The full configuration registers core, processor, editor and actual-VST checks;
 the available suites depend on the enabled targets and installed tools. The
 private factory playback suite returns skip code 77 when its content is absent. The remaining tests need
-no original samples or presets. GUI tests use Xvfb and avoid the desktop session.
+no original samples or presets. GUI tests use Xvfb to avoid the desktop session. Without `xvfb-run`, CMake disables
+the editor test and reports a warning. Install the Xvfb/openbox packages above and
+reconfigure to enable it before running `ctest`.
+
+ThreadSanitizer coverage is opt-in and is not part of the default CI run. Configure a separate build with `-DBSL_ENABLE_TSAN=ON`, build `beat_scholar_processor_tsan_tests`, then run `ctest --test-dir <build-directory> -R beat_scholar_processor_tsan_tests --output-on-failure`. This checks the processor stress cases under the sanitizer; a normal test run does not provide that coverage.
 
 ## Using and checking the standalone app
 
@@ -116,6 +120,29 @@ python tools/migrate_factory_content.py --source /path/to/BeatScholarData --dry-
 It copies preset, kit, and step-randomizer JSON when run without `--dry-run`;
 it does not migrate license files or extract audio. Keep migrated content local.
 
+The toolbar also accepts locally supplied SVG artwork at
+`BeatScholarLinux/Private/BeatScholarWordmark.svg` under the same data root.
+It loads the file when the editor opens; missing, invalid, or oversized files
+leave the built-in text title in place. The artwork is not bundled with the
+source or candidate binaries. Local reference captures can explicitly pass
+`BSL_TEST_WORDMARK_FILE=/path/to/BeatScholarWordmark.svg` to
+`tools/run_editor_tests.py`; the runner copies it into its temporary data root.
+CI uses synthetic artwork and the text fallback.
+
+The About button similarly accepts `Private/ModalicsWordmark.svg` in that data
+root, with the same size limit, caching and fallback behavior. To include it in
+an isolated local capture, set `BSL_TEST_ABOUT_FILE=/path/to/ModalicsWordmark.svg`.
+Neither capture variable installs artwork into the normal application data root.
+
+The large factory-sample drawing can use optional local SVGs from
+`Private/Drums/pad-00.svg` through `pad-15.svg`. These are cached on editor open
+with the same 256 KiB per-file limit. Missing or invalid files retain the drawn
+fallback. The three compact tom tiles share that cache; other compact tiles and
+custom-sample waveforms keep their own rendering.
+For isolated captures, `BSL_TEST_DRUM_ARTWORK_DIR=/path/to/svg-directory` copies
+only those named files into the test data root. These assets are not distributed
+with the source or binaries.
+
 ## GitHub Actions validation
 
 The **Linux validation** workflow replaces the CPU build-and-test portion of
@@ -144,5 +171,5 @@ artifact while retained. There is no dependency cache or scheduled
 run. It never installs a plugin or connects to the workstation's REAPER session.
 Cloud checks do not establish reference-video identity or physical audio quality.
 
-The former `tools/modal_audit.py` remains for historical reproducibility.
+The former `tools/modal_audit.py` remains for historical reproducibility. It is stale: its image does not mount `third_party/chowdsp_fft`, `assets/` or the newer check scripts, so it will not configure the current tree, and it exits 0 even when a step fails.
 Modal access is currently unavailable; do not run it or other paid compute jobs.

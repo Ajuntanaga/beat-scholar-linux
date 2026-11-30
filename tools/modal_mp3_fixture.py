@@ -18,6 +18,7 @@ def generate() -> bytes:
 def main():
     target = Path(__file__).resolve().parents[1] / "tests/fixtures/synthetic-tone.mp3"
     target.parent.mkdir(parents=True, exist_ok=True)
+    data = generate.remote()  # fetch first so a failed call leaves no empty fixture behind
     with target.open("xb") as output:
-        output.write(generate.remote())
+        output.write(data)
     print(f"Synthetic fixture saved: {target.name} ({target.stat().st_size} bytes)")

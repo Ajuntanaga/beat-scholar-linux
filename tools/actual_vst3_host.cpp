@@ -40,6 +40,48 @@ struct ParameterEvent
     float value;
 };
 
+struct TempoEvent
+{
+    std::int64_t sample;
+    double bpm;
+};
+
+struct TempoPosition
+{
+    double bpm;
+    double ppq;
+};
+
+TempoPosition tempoPosition(std::int64_t sample, double sampleRate, double initialTempo,
+                            const std::vector<TempoEvent>& events, bool linear = false)
+{
+    std::int64_t anchorSample = 0;
+    double anchorPpq = 0.0;
+    double bpm = initialTempo;
+    for (const auto& event : events)
+    {
+        if (linear && event.sample > anchorSample)
+        {
+            const auto frames = static_cast<double>(std::min(sample, event.sample) - anchorSample);
+            const auto endTempo = bpm + (event.bpm - bpm)
+                * frames / static_cast<double>(event.sample - anchorSample);
+            const auto ppq = anchorPpq + frames / sampleRate * (bpm + endTempo) / 120.0;
+            if (sample < event.sample) return { endTempo, ppq };
+            anchorPpq = ppq;
+            anchorSample = event.sample;
+            bpm = event.bpm;
+            continue;
+        }
+        if (event.sample > sample) break;
+        anchorPpq += static_cast<double>(event.sample - anchorSample) / sampleRate * bpm / 60.0;
+        anchorSample = event.sample;
+        bpm = event.bpm;
+    }
+    // Anchor each segment instead of accumulating per-block rounding error.
+    // With no events, preserve the existing samples -> seconds -> beats law.
+    return { bpm, anchorPpq + static_cast<double>(sample - anchorSample) / sampleRate * bpm / 60.0 };
+}
+
 struct Options
 {
     juce::File bundle;
@@ -51,6 +93,7 @@ struct Options
     juce::String expectedName { expectedDefaultName };
     juce::String expectedVendor { expectedDefaultVendor };
     double sampleRate = 48000.0;
+    double reprepareFromRate = 0.0;
     double tempo = 120.0;
     int blockSize = 64;
     std::int64_t activeFrames = 0;
@@ -64,13 +107,49 @@ struct Options
     bool floatOutput = false;
     bool allOutputs = false;
     bool rawComponentState = false;
+    bool linearTempo = false;
     std::vector<MidiEvent> midi;
     std::vector<ParameterEvent> parameters;
+    std::vector<TempoEvent> tempos;
 };
 
 [[noreturn]] void fail(const std::string& message)
 {
     throw std::runtime_error(message);
+}
+
+void requireFiniteAudio(const juce::AudioBuffer<float>& audio)
+{
+    for (int channel = 0; channel < audio.getNumChannels(); ++channel)
+        for (int frame = 0; frame < audio.getNumSamples(); ++frame)
+            if (!std::isfinite(audio.getSample(channel, frame)))
+                fail("non-finite output audio at channel " + std::to_string(channel)
+                     + ", frame " + std::to_string(frame));
+}
+
+int testAudioValidation()
+{
+    juce::AudioBuffer<float> audio(2, 4);
+    audio.clear();
+    audio.setSample(0, 0, 2.0f); // Finite over-range audio is valid for float capture.
+    requireFiniteAudio(audio);
+    for (const auto invalid : { std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(),
+                                -std::numeric_limits<float>::infinity() })
+    {
+        audio.setSample(1, 3, invalid);
+        bool rejected = false;
+        try { requireFiniteAudio(audio); }
+        catch (const std::runtime_error& error)
+        {
+            rejected = std::string(error.what()) ==
+                "non-finite output audio at channel 1, frame 3";
+        }
+        if (!rejected)
+            fail("audio validation failed to reject or locate an invalid sample");
+    }
+    std::cout << "Audio validation passed\n";
+    return 0;
 }
 
 std::int64_t parseInt64(const std::string& value, const char* option)
@@ -125,6 +204,58 @@ ParameterEvent parseParameter(const std::string& value)
     return { sample, static_cast<int>(index), static_cast<float>(normalized) };
 }
 
+TempoEvent parseTempo(const std::string& value)
+{
+    juce::StringArray fields;
+    fields.addTokens(value, ":", {});
+    if (fields.size() != 2) fail("--tempo-change must be SAMPLE:BPM");
+    const auto sample = parseInt64(fields[0].toStdString(), "--tempo-change sample");
+    const auto bpm = parseDouble(fields[1].toStdString(), "--tempo-change BPM");
+    if (sample < 0 || bpm <= 0.0 || bpm > 1000.0)
+        fail("--tempo-change requires SAMPLE>=0 and BPM in (0,1000]");
+    return { sample, bpm };
+}
+
+int testTempoTimeline()
+{
+    const std::vector<TempoEvent> events { {48000, 144.0}, {96000, 96.0} };
+    for (const auto sample : {0, 64, 47999, 48000, 48128, 96000, 144000})
+    {
+        const auto fixed = tempoPosition(sample, 48000.0, 120.0, {});
+        if (fixed.bpm != 120.0 || fixed.ppq != static_cast<double>(sample) / 48000.0 * 120.0 / 60.0)
+            fail("constant-tempo timeline changed");
+    }
+    for (const auto& expected : std::array<std::array<double, 3>, 5> {{
+             {0.0, 120.0, 0.0}, {48000.0, 144.0, 2.0}, {72000.0, 144.0, 3.2},
+             {96000.0, 96.0, 4.4}, {144000.0, 96.0, 6.0} }})
+    {
+        const auto position = tempoPosition(static_cast<std::int64_t>(expected[0]), 48000.0, 120.0, events);
+        if (position.bpm != expected[1] || std::abs(position.ppq - expected[2]) > 1.0e-12)
+            fail("tempo transition does not preserve integrated PPQ");
+    }
+    for (const auto& event : events)
+    {
+        const auto before = tempoPosition(event.sample - 1, 48000.0, 120.0, events);
+        const auto at = tempoPosition(event.sample, 48000.0, 120.0, events);
+        if (std::abs(at.ppq - before.ppq - before.bpm / (60.0 * 48000.0)) > 1.0e-12)
+            fail("tempo transition introduced a PPQ seek");
+    }
+    for (const auto& expected : std::array<std::array<double, 3>, 6> {{
+             {0.0, 120.0, 0.0}, {24000.0, 132.0, 1.05}, {48000.0, 144.0, 2.2},
+             {72000.0, 120.0, 3.3}, {96000.0, 96.0, 4.2}, {144000.0, 96.0, 5.8} }})
+    {
+        const auto position = tempoPosition(static_cast<std::int64_t>(expected[0]), 48000.0, 120.0, events, true);
+        if (position.bpm != expected[1] || std::abs(position.ppq - expected[2]) > 1.0e-12)
+            fail("linear tempo ramp does not integrate endpoint tempos");
+    }
+    const std::vector<TempoEvent> fromZero { {0, 90.0}, {48000, 150.0} };
+    const auto midpoint = tempoPosition(24000, 48000.0, 120.0, fromZero, true);
+    if (midpoint.bpm != 120.0 || std::abs(midpoint.ppq - 0.875) > 1.0e-12)
+        fail("linear tempo ramp mishandles an initial tempo event");
+    std::cout << "Tempo timeline validation passed\n";
+    return 0;
+}
+
 Options parseOptions(int argc, char** argv)
 {
     Options options;
@@ -146,7 +277,10 @@ Options parseOptions(int argc, char** argv)
         else if (argument == "--expect-name") options.expectedName = next(index, "--expect-name");
         else if (argument == "--expect-vendor") options.expectedVendor = next(index, "--expect-vendor");
         else if (argument == "--sample-rate") options.sampleRate = parseDouble(next(index, "--sample-rate"), "--sample-rate");
+        else if (argument == "--reprepare-from-rate") options.reprepareFromRate = parseDouble(next(index, "--reprepare-from-rate"), "--reprepare-from-rate");
         else if (argument == "--tempo") options.tempo = parseDouble(next(index, "--tempo"), "--tempo");
+        else if (argument == "--tempo-change") options.tempos.push_back(parseTempo(next(index, "--tempo-change")));
+        else if (argument == "--linear-tempo") options.linearTempo = true;
         else if (argument == "--block-size") options.blockSize = static_cast<int>(parseInt64(next(index, "--block-size"), "--block-size"));
         else if (argument == "--active-frames") options.activeFrames = parseInt64(next(index, "--active-frames"), "--active-frames");
         else if (argument == "--parameter-settle-ms") options.parameterSettleMs = parseInt64(next(index, "--parameter-settle-ms"), "--parameter-settle-ms");
@@ -172,7 +306,7 @@ Options parseOptions(int argc, char** argv)
             std::cout
                 << "Usage: actual_vst3_host --plugin BUNDLE --state PRESET_OR_BSLX --output WAV\\n"
                 << "       --expect-sha256 HEX --sample-rate HZ --block-size N --active-frames N\\n"
-                << "       [--parameter SAMPLE:INDEX:NORMALIZED_VALUE] [--midi SAMPLE:NOTE:VELOCITY[:CHANNEL]] [--cc SAMPLE:CONTROLLER:VALUE] [--expect-cid CID] [--play-sequencer] [--tempo BPM] [--float-output] [--all-outputs] [--realtime-pacing] [--startup-wait-ms N] [--parameter-settle-ms N] [--pre-roll-frames N] [--post-stop-frames N] [--restart-frames N] [--restored-state-output NEW_BSLX] [--raw-component-state]\\n";
+                << "       [--parameter SAMPLE:INDEX:NORMALIZED_VALUE] [--midi SAMPLE:NOTE:VELOCITY[:CHANNEL]] [--cc SAMPLE:CONTROLLER:VALUE] [--expect-cid CID] [--play-sequencer] [--tempo BPM] [--tempo-change SAMPLE:BPM] [--linear-tempo] [--float-output] [--all-outputs] [--realtime-pacing] [--reprepare-from-rate HZ] [--startup-wait-ms N] [--parameter-settle-ms N] [--pre-roll-frames N] [--post-stop-frames N] [--restart-frames N] [--restored-state-output NEW_BSLX] [--raw-component-state]\\n";
             std::exit(0);
         }
         else fail("unknown option: " + argument);
@@ -185,6 +319,9 @@ Options parseOptions(int argc, char** argv)
         fail("--restored-state-output must name a new file");
     if (options.expectedSha256.length() != 64) fail("--expect-sha256 must be a 64-character digest");
     if (options.sampleRate < 8000.0 || options.sampleRate > 384000.0) fail("--sample-rate is outside 8000..384000");
+    if (options.reprepareFromRate != 0.0 && (!std::isfinite(options.reprepareFromRate)
+        || options.reprepareFromRate < 8000.0 || options.reprepareFromRate > 384000.0))
+        fail("--reprepare-from-rate is outside 8000..384000");
     if (options.tempo <= 0.0 || options.tempo > 1000.0) fail("--tempo is outside (0,1000]");
     if (options.parameterSettleMs < 0 || options.parameterSettleMs > 1000)
         fail("--parameter-settle-ms is outside 0..1000");
@@ -211,6 +348,21 @@ Options parseOptions(int argc, char** argv)
     std::stable_sort(options.parameters.begin(), options.parameters.end(), [](const auto& a, const auto& b) {
         return a.sample < b.sample;
     });
+    if (!options.tempos.empty() && !options.playSequencer)
+        fail("--tempo-change requires --play-sequencer");
+    if (options.linearTempo && options.tempos.empty())
+        fail("--linear-tempo requires at least one --tempo-change endpoint");
+    std::sort(options.tempos.begin(), options.tempos.end(), [](const auto& a, const auto& b) {
+        return a.sample < b.sample;
+    });
+    std::int64_t previousTempoSample = -1;
+    for (const auto& event : options.tempos)
+    {
+        if (event.sample >= options.activeFrames || event.sample % options.blockSize != 0
+            || event.sample == previousTempoSample)
+            fail("--tempo-change sample must be unique, block-aligned and inside active frames");
+        previousTempoSample = event.sample;
+    }
     return options;
 }
 
@@ -514,6 +666,34 @@ int run(const Options& options)
             fail("activated output buses did not expose 34 channels");
     }
     const int renderChannels = options.allOutputs ? 34 : 2;
+    float reprepareWarmupPeak = 0.0f;
+    int reprepareWarmupMidiEvents = 0;
+    // Exercise an actual VST3 deactivate/setup/activate cycle without reloading
+    // the instance or its state. Supply an explicit stopped host transport:
+    // a missing playhead permits a plugin's internal transport to run instead.
+    if (options.reprepareFromRate > 0.0)
+    {
+        if (options.playSequencer)
+        {
+            transport.position.setIsPlaying(false);
+            transport.position.setBpm(options.tempo);
+            transport.position.setTimeInSamples(0);
+            transport.position.setPpqPosition(0.0);
+            plugin->setPlayHead(&transport);
+        }
+        plugin->setRateAndBufferSizeDetails(options.reprepareFromRate, options.blockSize);
+        plugin->prepareToPlay(options.reprepareFromRate, options.blockSize);
+        juce::AudioBuffer<float> warmup(std::max(plugin->getTotalNumInputChannels(),
+                                                plugin->getTotalNumOutputChannels()), options.blockSize);
+        juce::MidiBuffer noMidi;
+        warmup.clear();
+        plugin->processBlock(warmup, noMidi);
+        reprepareWarmupMidiEvents = noMidi.getNumEvents();
+        for (int channel = 0; channel < warmup.getNumChannels(); ++channel)
+            reprepareWarmupPeak = std::max(reprepareWarmupPeak,
+                warmup.getMagnitude(channel, 0, warmup.getNumSamples()));
+        plugin->releaseResources();
+    }
     plugin->setRateAndBufferSizeDetails(options.sampleRate, options.blockSize);
     if (options.playSequencer) plugin->setPlayHead(&transport);
     plugin->prepareToPlay(options.sampleRate, options.blockSize);
@@ -528,6 +708,20 @@ int run(const Options& options)
     // retains only Main. Some hosted plugins enable auxiliary buses by default.
     const int processChannels = std::max(plugin->getTotalNumInputChannels(),
                                          plugin->getTotalNumOutputChannels());
+
+    // Capture controller values before rendering; text serialization can hide
+    // float differences relevant to original-plugin comparisons.
+    juce::Array<juce::var> restoredParameters;
+    for (auto* parameter : plugin->getParameters())
+    {
+        juce::DynamicObject::Ptr value = new juce::DynamicObject();
+        const auto normalized = parameter->getValue();
+        value->setProperty("index", parameter->getParameterIndex());
+        value->setProperty("name", parameter->getName(128));
+        value->setProperty("normalized", static_cast<double>(normalized));
+        value->setProperty("text", parameter->getText(normalized, 128));
+        restoredParameters.add(juce::var(value.get()));
+    }
 
     // Settle control ramps before replaying previously rendered references.
     // Default remains zero so cold-start checks retain their original behavior.
@@ -581,6 +775,13 @@ int run(const Options& options)
     std::size_t parameterIndex = 0;
     std::size_t midiIndex = 0;
     std::int64_t cursor = 0;
+    double processSeconds = 0.0, maximumProcessSeconds = 0.0;
+    juce::int64 measuredBlocks = 0, overBudgetBlocks = 0;
+    // Capture allocation and setup must not create an initial catch-up burst.
+    // Pre-roll is already paced independently above. Start the capture clock
+    // only when the first audio callback is ready to run.
+    pacingStart = std::chrono::steady_clock::now();
+    pacedFrames = 0;
     while (cursor < totalFrames)
     {
         const auto previousParameterIndex = parameterIndex;
@@ -638,15 +839,25 @@ int run(const Options& options)
         if (options.playSequencer)
         {
             transport.position.setIsPlaying(playing);
-            transport.position.setBpm(options.tempo);
             // Restart from beat one; capture timestamps remain monotonic.
             const auto transportSample = restarted ? cursor - restartStart : cursor;
+            const auto finalTempo = options.tempos.empty() ? options.tempo : options.tempos.back().bpm;
+            const auto musicalPosition = restarted
+                ? tempoPosition(transportSample, options.sampleRate, finalTempo, {})
+                : tempoPosition(transportSample, options.sampleRate, options.tempo, options.tempos, options.linearTempo);
+            transport.position.setBpm(musicalPosition.bpm);
             transport.position.setTimeInSamples(transportSample);
-            // Match the isolated REAPER reference: samples -> seconds -> beats.
-            // Reassociation changes boundary placement by one sample.
-            transport.position.setPpqPosition(static_cast<double>(transportSample) / options.sampleRate * options.tempo / 60.0);
+            transport.position.setPpqPosition(musicalPosition.ppq);
         }
+        const auto processStart = std::chrono::steady_clock::now();
         plugin->processBlock(block, midi);
+        const auto elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - processStart).count();
+        processSeconds += elapsed;
+        maximumProcessSeconds = std::max(maximumProcessSeconds, elapsed);
+        ++measuredBlocks;
+        if (elapsed > static_cast<double>(currentBlock) / options.sampleRate)
+            ++overBudgetBlocks;
         for (const auto metadata : midi)
         {
             if (metadata.samplePosition < 0 || metadata.samplePosition >= currentBlock)
@@ -674,6 +885,7 @@ int run(const Options& options)
         pace(currentBlock);
     }
     plugin->releaseResources();
+    requireFiniteAudio(rendered);
     writeWave(options.output, options.sampleRate, rendered, options.floatOutput);
 
     const auto outputSha256 = juce::SHA256(options.output).toHexString();
@@ -683,6 +895,7 @@ int run(const Options& options)
         ? "raw-component-capture-only" : "native-v2-semantic-roundtrip");
     reportObject->setProperty("restored_component_bytes_equal", restoredComponent == state);
     reportObject->setProperty("reported_pad_names", reportedPadNames);
+    reportObject->setProperty("restored_parameters", restoredParameters);
     reportObject->setProperty("output_channels", renderChannels);
     reportObject->setProperty("process_channels", processChannels);
     reportObject->setProperty("plugin_bundle", options.bundle.getFullPathName());
@@ -694,8 +907,28 @@ int run(const Options& options)
     reportObject->setProperty("plugin_format", description.pluginFormatName);
     reportObject->setProperty("plugin_unique_id", description.uniqueId);
     reportObject->setProperty("sample_rate", options.sampleRate);
+    reportObject->setProperty("reprepare_from_rate", options.reprepareFromRate);
+    reportObject->setProperty("reprepare_warmup_peak", reprepareWarmupPeak);
+    reportObject->setProperty("reprepare_warmup_midi_events", reprepareWarmupMidiEvents);
     reportObject->setProperty("block_size", options.blockSize);
     reportObject->setProperty("tempo", options.tempo);
+    juce::Array<juce::var> tempoEvents;
+    for (const auto& event : options.tempos)
+    {
+        juce::DynamicObject::Ptr encoded = new juce::DynamicObject();
+        encoded->setProperty("sample", static_cast<juce::int64>(event.sample));
+        encoded->setProperty("bpm", event.bpm);
+        encoded->setProperty("ppq", tempoPosition(event.sample, options.sampleRate, options.tempo, options.tempos, options.linearTempo).ppq);
+        tempoEvents.add(juce::var(encoded.get()));
+    }
+    reportObject->setProperty("tempo_events", tempoEvents);
+    reportObject->setProperty("tempo_interpolation", options.linearTempo ? "linear" : "step");
+    // Wall time includes bridge/OS scheduling; these are diagnostic observations,
+    // not native plugin CPU measurements or a real-time safety certification.
+    reportObject->setProperty("process_wall_seconds", processSeconds);
+    reportObject->setProperty("process_max_wall_seconds", maximumProcessSeconds);
+    reportObject->setProperty("process_measured_blocks", measuredBlocks);
+    reportObject->setProperty("process_over_budget_blocks", overBudgetBlocks);
     reportObject->setProperty("output_midi_events", outputMidi);
     reportObject->setProperty("realtime_pacing", options.realtimePacing);
     reportObject->setProperty("parameter_settle_ms", static_cast<juce::int64>(options.parameterSettleMs));
@@ -736,6 +969,10 @@ int main(int argc, char** argv)
 {
     try
     {
+        if (argc == 2 && std::string(argv[1]) == "--self-test-audio-validation")
+            return testAudioValidation();
+        if (argc == 2 && std::string(argv[1]) == "--self-test-tempo-timeline")
+            return testTempoTimeline();
         juce::ScopedJuceInitialiser_GUI initialiseJuce;
         return run(parseOptions(argc, argv));
     }

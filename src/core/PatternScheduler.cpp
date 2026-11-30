@@ -131,7 +131,8 @@ std::size_t PatternScheduler::planBlock(const SchedulerTransport& transport,
         clearTimelineState();
         return 0;
     }
-    if (!wasPlaying_ || discontinuity)
+    const bool startingTimeline = !wasPlaying_ || discontinuity;
+    if (startingTimeline)
     {
         clearTimelineState();
         // Starting/seeking the DAW follows its timeline. A MIDI-triggered
@@ -146,9 +147,11 @@ std::size_t PatternScheduler::planBlock(const SchedulerTransport& transport,
         const auto offset = std::clamp(source.sampleOffset, 0, transport.blockSize);
         const double grid = gridQuarterNotes(source.quantization);
         PendingTrigger trigger;
-        // Captured quantized pattern triggers consume MIDI at callback granularity,
-        // including an input inside the first callback of a bar.
+        // Quantization chooses the callback containing the boundary. A request
+        // arriving in that callback retains its MIDI offset; a previously queued
+        // request starts at offset zero. Initial selection precedes playback.
         trigger.atCallbackStart = source.quantization != PatternQuantization::off;
+        trigger.firstBlockOffset = startingTimeline ? 0 : offset;
         trigger.patternId = source.patternId;
         trigger.sequence = ++nextSequence_;
         const double eventPpq = blockQuarterNote
@@ -173,7 +176,8 @@ std::size_t PatternScheduler::planBlock(const SchedulerTransport& transport,
         {
             due[dueCount++] = {
                 static_cast<std::int32_t>(std::clamp(
-                    pending.atCallbackStart ? 0.0 : relative, 0.0,
+                    pending.atCallbackStart ? static_cast<double>(pending.firstBlockOffset)
+                                            : relative, 0.0,
                     static_cast<double>(transport.blockSize))),
                 pending.patternId,
                 pending.sequence
@@ -181,7 +185,8 @@ std::size_t PatternScheduler::planBlock(const SchedulerTransport& transport,
         }
         else
         {
-            survivors[survivorCount++] = pending;
+            survivors[survivorCount] = pending;
+            survivors[survivorCount++].firstBlockOffset = 0;
         }
     }
     pending_ = survivors;
@@ -214,7 +219,7 @@ std::size_t PatternScheduler::planBlock(const SchedulerTransport& transport,
                                    PatternId pattern, double startPhase) {
         if (end <= start || segmentCount >= destination.size())
             return;
-        destination[segmentCount++] = { start, end - start, pattern, startPhase };
+        destination[segmentCount++] = { start, end - start, pattern, startPhase, patternOriginQuarterNotes_ };
     };
 
     for (std::size_t index = 0; index < changeCount; ++index)
