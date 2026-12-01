@@ -1,4 +1,4 @@
-# Project status — 2026-11-30
+# Project status — 2026-12-01
 
 The standalone app and VST3 are development candidates. Full reference parity
 is not complete. This checkpoint includes repairs to audio, scheduling,
@@ -38,22 +38,33 @@ case: 440.6 MB removed, with 23.6 KB of compact results and reproduction command
 retained. Five superseded GitHub artifacts were also deleted (213.7 MB). The
 installed release and one rollback remain available.
 
-Ordinary validation of the pending repair still fails eight held Left/Right
-editor assertions; the other 15 executed suites pass. A buffered X11 diagnostic
-passed all 16 executed suites, plugin validation and standalone checks, so it
-did not capture the failure. Ordinary run 46636008028 confirms that X11 has
-the correct editor window focused and the expected arrow held while JUCE
-reports it released. A diagnostic reads JUCE's cached key bitmap, mapping and
-queued-event count only after failure. Run 46640501665 reproduced
-the failure with correct mappings and 58/134 events waiting in Xlib's client
-queue. The next snapshot checks the registered connection, socket readiness
-and queued-dispatch state; it adds no event-path tracing. Artifact reports
-remain disabled. No replacement release is installed.
+Two further installed-release cases, CascaDoron and Doron DC pattern one,
+match exactly across all 34 outputs and all 618 ordered MIDI events over
+952,560 frames. Their 260.2 MB of generated audio, state and logs were removed
+after verification, leaving 15.7 KB of results and reproduction commands.
 
-Another 81.6 MB of completed local probe executables and screenshots have been
-removed. Regression source and compact results remain; the remote artifact
-inventory is empty. Generated test payloads are removed after their results
-are verified, with unresolved comparisons retained only until they are settled.
+Ordinary validation of the pending repair still fails eight held Left/Right
+editor assertions; the other 15 executed suites pass. Plugin validation and
+standalone settings/relaunch checks at both sizes pass. The latest
+[failure-only diagnostic](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46645660933)
+reproduces stale JUCE key state while the server has the expected arrow held.
+The X connection is registered but its socket is not readable; 66/142 events
+are waiting in Xlib's client queue and the dispatch flag is set. This does not
+yet distinguish a stalled callback from repeated reposting. Continuous tracing
+has masked the failure, so no speculative product input change or replacement
+release has been installed.
+
+Another 81.6 MB of completed local probe executables and screenshots were
+removed, followed by 1.24 GB of superseded audio probes and stock REAPER files
+copied into eleven completed test sandboxes. Each removed stock file matched
+the installed source byte for byte. Test configurations, projects, unique
+probes, regression source and compact results remain. Remote artifact storage
+is empty; diagnostic artifact uploads stay disabled.
+
+Completed test payloads are disposable: keep a compact result and reproduction
+command, then remove generated audio, screenshots, copied runtimes and download
+archives. Retain unresolved comparison inputs only until the comparison is
+settled, and retain one installed-release rollback. Test source stays in Git.
 
 ## What changed
 
