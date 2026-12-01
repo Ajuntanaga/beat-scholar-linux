@@ -16,8 +16,22 @@ String bslX11FailureSnapshot()
         result += String::toHexString ((unsigned int) (unsigned char) byte).paddedLeft ('0', 2);
 
     XWindowSystemUtilities::ScopedXLock xLock;
-    auto* display = XWindowSystem::getInstance()->getDisplay();
+    auto* system = XWindowSystem::getInstance();
+    auto* display = system->getDisplay();
     auto* symbols = X11Symbols::getInstance();
+    const auto fd = symbols->xConnectionNumber (display);
+    const auto registered = LinuxEventLoopInternal::getRegisteredFds();
+    pollfd connection { fd, POLLIN, 0 };
+    const auto polled = ::poll (&connection, 1, 0);
+    // XSetAfterFunction only exchanges the local callback. Restore it under
+    // the same display lock, without sending a request or dispatching events.
+    const auto after = symbols->xSetAfterFunction (display, nullptr);
+    symbols->xSetAfterFunction (display, after);
+    result << " fd=" << fd
+           << " fdRegistered=" << int (std::find (registered.begin(), registered.end(), fd) != registered.end())
+           << " pollResult=" << polled << " pollEvents=" << connection.revents
+           << " afterHookInstalled=" << int (after == XWindowSystem::afterXRequest)
+           << " dispatchPosted=" << int (system->dispatchPosted.load());
     const auto queuedBefore = symbols->xEventsQueued (display, QueuedAlready);
     result << " queuedBefore=" << queuedBefore;
     if (queuedBefore > 0)
@@ -38,6 +52,14 @@ String bslX11FailureSnapshot()
 """
     anchor = "static void updateKeyStates (int keycode, bool press) noexcept"
     assert text.count(anchor) == 1
+    header = path.with_suffix(".h")
+    header_text = header.read_text()
+    friend_anchor = "    static int afterXRequest (::Display*);"
+    assert header_text.count(friend_anchor) == 1, "Apply the queued-event backport first"
+    header.write_text(header_text.replace(friend_anchor, friend_anchor + "\n    friend String bslX11FailureSnapshot();"))
+    # This internal API observes the existing FD registry, without adding a
+    # listener or changing normal event-loop timing.
+    text = '#include <juce_events/native/juce_EventLoopInternal_linux.h>\n' + text
     path.write_text(text.replace(anchor, helper + anchor))
     raise SystemExit(0)
 

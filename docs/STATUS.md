@@ -43,9 +43,17 @@ editor assertions; the other 15 executed suites pass. A buffered X11 diagnostic
 passed all 16 executed suites, plugin validation and standalone checks, so it
 did not capture the failure. Ordinary run 46636008028 confirms that X11 has
 the correct editor window focused and the expected arrow held while JUCE
-reports it released. The next diagnostic snapshots JUCE's cached key bitmap,
-mapping and queued-event count only after failure; it adds no event-path
-tracing. Artifact reports remain disabled. No replacement release is installed.
+reports it released. A diagnostic reads JUCE's cached key bitmap, mapping and
+queued-event count only after failure. Run 46640501665 reproduced
+the failure with correct mappings and 58/134 events waiting in Xlib's client
+queue. The next snapshot checks the registered connection, socket readiness
+and queued-dispatch state; it adds no event-path tracing. Artifact reports
+remain disabled. No replacement release is installed.
+
+Another 81.6 MB of completed local probe executables and screenshots have been
+removed. Regression source and compact results remain; the remote artifact
+inventory is empty. Generated test payloads are removed after their results
+are verified, with unresolved comparisons retained only until they are settled.
 
 ## What changed
 
