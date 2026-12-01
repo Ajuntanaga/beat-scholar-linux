@@ -63,6 +63,12 @@ asset provenance and one comparison image. The two drawings still have visible
 raster differences from the original, so this is an improvement and wrapper
 consistency result, not full pixel parity.
 
+A follow-up tested whether applying the Rim drawing's SVG masks would reduce
+the remaining difference. It worsened both sizes, so the change was rejected
+and the installed drawing remains unchanged. The check peaked at 83.2 MiB;
+all generated images, trial artwork and the one-off harness were removed,
+leaving a compact result record of less than 2 KB.
+
 ## Latest tutorial coverage and storage — 2026-12-01
 
 Three additional full-loop checks of the earlier aaf3593 pair match the
