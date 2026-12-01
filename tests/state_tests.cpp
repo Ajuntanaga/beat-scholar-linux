@@ -84,6 +84,43 @@ void testDirectUserDataImport()
     scratch.deleteRecursively();
 }
 
+void testNativeUserDataExportRoundTrip()
+{
+    const auto scratch = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getNonexistentChildFile("bsl-user-export", "", false);
+    const auto source = scratch.getChildFile("source");
+    const auto backup = scratch.getChildFile("backup");
+    const auto restored = scratch.getChildFile("restored");
+    for (const auto* category : { "Presets", "Kits", "Randomizers" })
+    {
+        const auto file = source.getChildFile("User").getChildFile(category).getChildFile("Nested/example.json");
+        check(file.getParentDirectory().createDirectory().wasOk()
+                  && file.replaceWithText(juce::String(category)), "create nested user export fixture");
+    }
+    const auto factory = source.getChildFile("Factory/Presets/excluded.json");
+    check(factory.getParentDirectory().createDirectory().wasOk()
+              && factory.replaceWithText("factory"), "create excluded factory fixture");
+    const auto exported = bsl::exportUserData(source, backup);
+    check(exported.copied == 3 && exported.failed == 0 && !backup.getChildFile("Factory").exists(),
+          "export copies all user categories without factory content");
+    const auto imported = bsl::importUserData(backup, restored);
+    check(imported.copied == 3 && imported.failed == 0, "native backup imports into user menus");
+    for (const auto* category : { "Presets", "Kits", "Randomizers" })
+        check(restored.getChildFile("User").getChildFile(category).getChildFile("Nested/example.json")
+                  .loadFileAsString() == category, "native export round trip preserves nested names and bytes");
+    check(bsl::exportUserData(source, source).failed == 1,
+          "export rejects source as destination without altering files");
+    check(bsl::exportUserData(source, source.getChildFile("User/Presets/Backup")).failed == 1,
+          "export rejects recursive destination before copying");
+    std::error_code error;
+    std::filesystem::create_directory_symlink(factory.getParentDirectory().getFullPathName().toStdString(),
+        source.getChildFile("User/Presets/linked").getFullPathName().toStdString(), error);
+    check(!error && bsl::exportUserData(source, backup).failed == 1
+              && !backup.getChildFile("User/Presets/linked").exists(),
+          "export refuses symlinks to content outside user categories");
+    scratch.deleteRecursively();
+}
+
 void testImportedSliceTimingRoundTrip()
 {
     auto source = bsl::ProjectState::makeDefault();
@@ -1900,6 +1937,7 @@ int main()
 {
     testImportedPanPrecisionRoundTrip();
     testDirectUserDataImport();
+    testNativeUserDataExportRoundTrip();
     testImportedSliceTimingRoundTrip();
     testMidiDisplayDefaultsAndLegacyRecall();
     testMidiDisplayWriterStoresBothPreferencesExplicitly();

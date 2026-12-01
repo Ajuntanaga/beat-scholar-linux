@@ -87,6 +87,11 @@ sample rate, buffer size, and any MIDI inputs or output you want to use. Load a
 sample or local preset, set the tempo, and use the editor's Play/Pause/Stop
 controls. Pause keeps the current position; Stop returns to the beginning.
 
+Plate reverb at 96 kHz with an eight-sample buffer is not supported for
+real-time playback: measured processing exceeded the callback deadline.
+Increase the audio buffer if playback crackles or misses deadlines. The
+standalone and VST3 use the same convolution implementation.
+
 The standalone app mixes all pads to stereo, including projects saved with
 multiple outputs. The VST3 retains its multiple-output routing and follows the
 host's transport. On a normal close, the app saves its project and tempo; JUCE

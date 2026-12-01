@@ -195,6 +195,7 @@ jobs:
             build/ci/actual-vst3-panic/results.json
             build/ci/actual-vst3-panic/*.log
             build/ci/host-gate-reference.log
+            build/ci/x11-key-trace.log
             build/ci/pluginval*.log
             build/ci/standalone-settings-*/**/*.png
             build/ci/standalone-settings-*/**/*.json

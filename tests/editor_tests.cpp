@@ -3208,7 +3208,11 @@ private:
             {
                 auto* component = desktop.getComponent(i);
                 action = item(*component, "Import");
-                if (action != nullptr) saveVisual(*component, output_, "user-data-menu.png");
+                if (action != nullptr)
+                {
+                    check(item(*component, "Export") != nullptr, "User Data exposes working Export");
+                    saveVisual(*component, output_, "user-data-menu.png");
+                }
             }
             check(action != nullptr && action->getActions().invoke(juce::AccessibilityActionType::press),
                   "User Data Import is actionable");

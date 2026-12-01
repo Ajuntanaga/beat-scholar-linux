@@ -34,7 +34,8 @@ notices for the Linux build remain included.
   with a 480×270 minimum; rendered checks also cover 2560×1440.
 - User Data import copies direct files into the original category roots.
   The implementation protects existing files against failed copies and
-  source/destination aliases. Export remains unresolved.
+  source/destination aliases. Native export preserves nested user folders and
+  restores them into the user menus; full remote integration is pending.
 
 ## Validation
 
@@ -60,6 +61,10 @@ repair. Remote run 46557485530 passed that regression but retained the eight
 Left/Right editor failures. All 15 other executed CTest suites passed; the
 private factory suite skipped. An opt-in bounded X11 trace diagnoses the
 remaining failure; instrumented builds cannot be uploaded as candidates.
+Run [46593168342](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46593168342)
+passed the focused key diagnostic, all 16 executed CTest suites (private factory
+assets skipped), plugin validation and standalone checks. The intermittent
+held-arrow failure did not recur; a normal, uninstrumented release run is next.
 
 The standalone settings/relaunch suite previously passed, as did eight
 isolated file-chooser checks. Screenshots were inspected at the minimum and
@@ -122,8 +127,9 @@ Visual checks found:
 - User Data import matches the observed direct-file, category-root behavior,
   including silent overwrite. Imported files are not automatically added to
   the User menu. Original Export checks produced an empty destination even
-  with a saved preset present; the intended Linux export behavior is pending
-  a compatibility decision.
+  with a saved preset present; the user chose a working Linux export. Native backups retain nested User
+  presets, kits and randomizers and import back into their menu directories;
+  factory content is excluded. This deliberately differs from the empty original export.
 - Physical audio-device reconnect remains unverified. In an isolated
   software-server-loss test the app survived, and manual output reselection
   restored audio and advancing slice lights. No automatic reconnection

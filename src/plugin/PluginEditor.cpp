@@ -5417,6 +5417,7 @@ void BeatScholarLinuxEditor::showPresetMenu()
     menu.addSubMenu("Enable", enable);
     juce::PopupMenu userData;
     userData.addItem(30, "Import");
+    userData.addItem(31, "Export");
     menu.addSubMenu("User Data", userData);
     menu.setLookAndFeel(&lookAndFeel_);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(preset_),
@@ -5424,16 +5425,19 @@ void BeatScholarLinuxEditor::showPresetMenu()
                         entries = std::move(entries), userPresets, factoryPresets](int result) {
         if (safe == nullptr || result == 0)
             return;
-        if (result == 30)
+        if (result == 30 || result == 31)
         {
-            safe->chooser_ = std::make_unique<juce::FileChooser>("Save Beat Scholar Data",
+            const bool exporting = result == 31;
+            safe->chooser_ = std::make_unique<juce::FileChooser>(exporting ? "Export Beat Scholar Data" : "Save Beat Scholar Data",
                 juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
             safe->chooser_->launchAsync(juce::FileBrowserComponent::openMode
                                            | juce::FileBrowserComponent::canSelectDirectories,
-                [safe](const juce::FileChooser& chooser) {
+                [safe, exporting](const juce::FileChooser& chooser) {
                     if (safe == nullptr || !chooser.getResult().isDirectory()) return;
-                    const auto result = bsl::importUserData(chooser.getResult(), dataRoot());
-                    safe->status_.setText("Imported " + juce::String(result.copied)
+                    const auto result = exporting
+                        ? bsl::exportUserData(dataRoot(), chooser.getResult())
+                        : bsl::importUserData(chooser.getResult(), dataRoot());
+                    safe->status_.setText(juce::String(exporting ? "Exported " : "Imported ") + juce::String(result.copied)
                         + " files; " + juce::String(result.failed) + " failed; "
                         + juce::String(result.skippedDirectories) + " folders skipped",
                         juce::dontSendNotification);
