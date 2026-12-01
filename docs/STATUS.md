@@ -29,12 +29,12 @@ installed hashes match the tested build. The previous pair is the sole rollback.
 
 The accepted private artwork had been verified in isolated captures but was
 missing from the normal application data folder. The two toolbar assets and
-fourteen drum drawings are now installed locally, totaling 85.1 KB. They remain
+all sixteen drum drawings are now installed locally, totaling 91.4 KB. They remain
 outside the public repository and distributed binaries. New editor instances
 load them through the existing cache; pads without accepted assets retain their
 drawn fallback.
 
-A two-launch check of the installed standalone, with physical audio hidden,
+The initial two-launch check of the installed standalone, with physical audio hidden,
 confirmed the title, About artwork, selected-sample drawing and compact tom
 tiles change as expected. All twelve region checks passed at 960 pixels, and
 both launches closed cleanly. The full editor and enlarged tom crops were
@@ -47,6 +47,21 @@ After verification, 702 generated files from completed artwork checks were
 removed, reclaiming 73.4 MB of allocated storage. The new smoke check retains
 41.6 KB of scripts, hashes, results and one small visual receipt. Accepted
 assets and compact historical results remain; generated suite captures do not.
+
+The two remaining sample drawings now use a placement fit measured at both
+960 and 1280 pixels. All four selected-sample crops improve against the saved
+original: mean RGB error changes from 3.031 to 2.524 and 2.595 to 2.441 for one
+icon, and from 1.590 to 1.538 and 1.596 to 1.454 for the other. The installed
+standalone and an isolated REAPER instance render those four crops identically
+with silent pad selection. Audition glow is excluded from this artwork check.
+The serial check took 22.6 seconds and peaked at 297.7 MiB, with no swap.
+
+Only 6.3 KB of private SVG data was added; the tested binaries are unchanged.
+The raw crops, failed-capture diagnostic and temporary host data were removed
+immediately. This follow-up retains about 64 KB of scripts, compact results,
+asset provenance and one comparison image. The two drawings still have visible
+raster differences from the original, so this is an improvement and wrapper
+consistency result, not full pixel parity.
 
 ## Latest tutorial coverage and storage — 2026-12-01
 
