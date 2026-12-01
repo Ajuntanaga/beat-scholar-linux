@@ -150,7 +150,7 @@ Neither capture variable installs artwork into the normal application data root.
 The large factory-sample drawing can use optional local SVGs from
 `Private/Drums/pad-00.svg` through `pad-15.svg`. These are cached on editor open
 with the same 256 KiB per-file limit. Missing or invalid files retain the drawn
-fallback. The three compact tom tiles share that cache; other compact tiles and
+fallback. The compact Ride and three tom tiles share that cache; other compact tiles and
 custom-sample waveforms keep their own rendering.
 For isolated captures, `BSL_TEST_DRUM_ARTWORK_DIR=/path/to/svg-directory` copies
 only those named files into the test data root. These assets are not distributed

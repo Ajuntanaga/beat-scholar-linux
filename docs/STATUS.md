@@ -25,6 +25,29 @@ outputs over those 476,280 frames, with all 2,288 ordered MIDI events exact.
 The validated standalone and VST3 from commit `27c88b0` are installed together;
 installed hashes match the tested build. The previous pair is the sole rollback.
 
+## Local artwork deployment — 2026-12-01
+
+The accepted private artwork had been verified in isolated captures but was
+missing from the normal application data folder. The two toolbar assets and
+fourteen drum drawings are now installed locally, totaling 85.1 KB. They remain
+outside the public repository and distributed binaries. New editor instances
+load them through the existing cache; pads without accepted assets retain their
+drawn fallback.
+
+A two-launch check of the installed standalone, with physical audio hidden,
+confirmed the title, About artwork, selected-sample drawing and compact tom
+tiles change as expected. All twelve region checks passed at 960 pixels, and
+both launches closed cleanly. The full editor and enlarged tom crops were
+visually inspected. The check took 7.5 seconds and peaked at 84.6 MiB of memory.
+Prior wrapper and reference comparisons cover the accepted assets; this small
+deployment check does not establish complete visual parity or a new VST3 host
+validation. The open REAPER session was preserved.
+
+After verification, 702 generated files from completed artwork checks were
+removed, reclaiming 73.4 MB of allocated storage. The new smoke check retains
+41.6 KB of scripts, hashes, results and one small visual receipt. Accepted
+assets and compact historical results remain; generated suite captures do not.
+
 ## Latest tutorial coverage and storage — 2026-12-01
 
 Three additional full-loop checks of the earlier aaf3593 pair match the
