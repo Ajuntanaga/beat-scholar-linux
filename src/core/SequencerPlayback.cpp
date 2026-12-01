@@ -429,6 +429,11 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
         for (auto cycle = firstCycle; static_cast<double>(cycle) * duration <= last; ++cycle)
         {
             const double cycleStart = static_cast<double>(cycle) * duration;
+            // A loop begins at its first representable timeline sample. Dense
+            // swung gates can expire between the mathematical boundary and
+            // that sample; do not clamp those obsolete hits onto the new run.
+            const double runFirst = cycleStart > first
+                ? timeline(offset(0.0, cycleStart)) : first;
             for (const auto& step : steps)
             {
                 const auto laneIndex = step.laneIndex;
@@ -436,7 +441,7 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
                 if (lane.muted || (hasSolo && !lane.solo)) continue;
                 const double start = cycleStart + warp(step.start);
                 const double end = cycleStart + warp(step.end);
-                if (start < 0 || end <= first || last <= start) continue;
+                if (start < 0 || end <= runFirst || last <= start) continue;
                 const auto pitch = project.kit.pads[step.pad].midiNote;
                 auto& note = notes[laneIndex][pitch];
                 const auto on = [&](double position, double cycleOrigin = 0.0) {
@@ -455,7 +460,7 @@ std::size_t SequencerPlayback::renderBatch(const ProjectState& project,
                     note = { 0, step.pad, step.velocity, channel };
                 };
                 if (first <= start && start < last) on(warp(step.start), cycleStart);
-                if (note.state == 1) on(first);
+                if (note.state == 1) on(runFirst);
                 else if (note.state == 2) note.state = 0;
                 if (first <= end && end < last && note.state != 1)
                 {

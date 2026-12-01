@@ -9,6 +9,20 @@ The agreed scope excludes activation, trial enforcement, license entry/status,
 vendor update checks, and account/device deactivation. Third-party license
 notices for the Linux build remain included.
 
+## Current loop-boundary repair — 2026-12-01
+
+A full-loop comparison of Swing to Pitch at 44.1 kHz, 100 BPM and 512-frame
+callbacks found eight extra MIDI events in the installed candidate over 476,280
+frames. Extremely short swung gates expired before the first representable
+sample of each new loop but were still emitted. The scheduler now skips those
+expired gates while preserving live gates and carried-note releases.
+
+The new regression fails before the repair and passes afterwards for both
+single-event and multi-event batches. The scheduler suite passes, and the
+repaired core matches all 2,288 ordered reference MIDI events, including release
+velocities. Full rebuilt-plugin audio comparison remains pending; the installed
+release has not been replaced by this source repair.
+
 ## What changed
 
 - Audio conversion now follows the measured Pad Drive, gain, pan, fine-pitch

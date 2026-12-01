@@ -827,6 +827,49 @@ void testPatternChangeUsesCapturedLoopRunStart()
     }
 }
 
+void testDenseSwingLoopSkipsGatesBeforeFirstCycleSample()
+{
+    // Swing to Pitch reference: 44.1 kHz / 100 BPM / 512 frames. The
+    // floating-point host clock first reaches the next loop at sample 211681.
+    // Both first gates have already ended then; the second slices sound once.
+    for (std::size_t capacity : { 1U, 16U })
+    {
+        auto state = bsl::ProjectState::makeDefault();
+        state.global.swingPercent = -200.0;
+        state.global.swingReference = bsl::SwingReference::quarter;
+        auto& pattern = state.patterns[0];
+        pattern.bars = { bsl::BarState::make(4, 4), bsl::BarState::make(4, 4) };
+        pattern.lanes.assign(2, bsl::LaneState::make(8));
+        pattern.lanes[0].beats[0] = bsl::BeatState::withSubdivision(32, 1, 0.75f);
+        pattern.lanes[1].beats[0] = bsl::BeatState::withSubdivision(24, 0, 0.75f);
+        const auto plan = bsl::SequencerPlayback::preparePattern(pattern);
+        bsl::SequencerPlayback playback;
+        bsl::TransportFrame frame { 44100.0, 100.0, 211456, 512, true };
+        frame.quarterNotePosition = 211456.0 / 44100.0 * 100.0 / 60.0;
+        frame.patternOriginQuarterNotes = 0.0;
+        std::array<bsl::PlaybackEvent, 16> events;
+        bsl::PlaybackCursor cursor;
+        int boundaryOns = 0, boundaryOffs = 0, earlyEvents = 0;
+        while (!cursor.exhausted)
+        {
+            const auto count = playback.renderBatch(state, frame, 0, plan,
+                std::span(events).first(capacity), cursor);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto& event = events[i].event;
+                if (event.sampleOffset < 225) ++earlyEvents;
+                if (event.sampleOffset == 225)
+                {
+                    if (event.velocity) ++boundaryOns;
+                    else ++boundaryOffs;
+                }
+            }
+        }
+        check(boundaryOns == 2 && boundaryOffs == 0 && earlyEvents == 0,
+              "dense swung loop skips expired sub-sample gates and catches up once per lane");
+    }
+}
+
 void testExpiredNoteReleasedBeforeLoopRetrigger()
 {
     for (std::size_t capacity : { 1U, 16U })
@@ -1255,6 +1298,7 @@ int main()
     testCapturedDenseTiming();
     testCapturedCallbackReleaseLifecycle();
     testCapturedOverlappingLanes();
+    testDenseSwingLoopSkipsGatesBeforeFirstCycleSample();
     testExpiredNoteReleasedBeforeLoopRetrigger();
     testOrphanReleasePrecedesNewCallbackHits();
     testPatternChangeFlushesHeldNotesBeforeNewHits();
