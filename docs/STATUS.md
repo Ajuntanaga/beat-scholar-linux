@@ -27,13 +27,13 @@ installed hashes match the tested build. The previous pair is the sole rollback.
 
 ## Latest tutorial coverage and storage — 2026-12-01
 
-Three additional full-loop checks of the installed aaf3593 pair match the
+Three additional full-loop checks of the earlier aaf3593 pair match the
 original exactly across all 34 audio outputs and all 546 ordered MIDI events:
 47 RimGroove pattern one, This is Beat Scholar pattern one, and To Linear Or
 Not pattern two. Each runs beyond two complete loops at 44.1 kHz, 100 BPM and
 512-frame blocks, with factory effects retained. Total coverage in this batch
-is 1,614,060 frames. This validates the installed pair; it does not validate the
-pending loop-boundary source repair above.
+is 1,614,060 frames. These checks predate the rebuilt-plugin loop-boundary
+verification above.
 
 Generated audio, states and logs were deleted immediately after each passing
 case: 440.6 MB removed, with 23.6 KB of compact results and reproduction commands
@@ -72,7 +72,16 @@ Downloaded archives are deleted after verification, and only helpers still
 needed for remaining comparisons are retained from the packaged test suite.
 A further 539.3 MB of obsolete compiled tests and resolved normalization/audio
 captures was removed, preserving compact reports and the two still-used helpers.
-These three recent cleanup receipts account for 3.43 GB of reclaimed storage.
+These four recent cleanup receipts account for 3.43 GB of reclaimed storage.
+
+Unapologetic and Drummer Soundcheck pattern one now also match through two
+complete loops each, closing earlier four-second capture limits. All 34 audio
+outputs and all 650 ordered MIDI events match exactly over 1,746,360 frames at
+44.1 kHz, 100 BPM and 512-frame blocks, with factory effects retained. Generated
+audio, states and logs were deleted after each pass: 476.2 MB removed and
+15.9 KB of compact results retained. The serial comparison peaked at 633 MiB
+of memory with no swap. The harness rejects any case requiring more than
+512 MiB of generated audio, so larger cases need a smaller bounded capture.
 
 Completed test payloads are disposable: keep a compact result and reproduction
 command, then remove generated audio, screenshots, copied runtimes and download
@@ -163,12 +172,14 @@ Selected original-plugin comparisons include:
 These are bounded comparisons. They do not establish every preset, tempo,
 block size, host lifecycle or combination of controls.
 
-A historical evidence index recognizes full-loop, sample-exact audio reports
-for 212 of 244 factory patterns (86.89%). Some static or switching evidence is
-attributed to 236 patterns (96.72%). These percentages describe recorded
-coverage across development checkpoints, not current-build certification or
-overall project completion. Private factory assets and original captures are
-not distributed in this repository.
+A historical evidence index, supplemented by the retained compact results,
+recognizes full-loop, sample-exact audio reports for 227 of 244 factory patterns
+(93.03%). The remaining entries require reconciliation or full-loop coverage;
+they are not all untested. This percentage describes recorded coverage across
+development checkpoints, not current-build certification or overall project
+completion. The frozen index remains usable after successful test payloads
+are deleted. Private factory assets and original captures are not distributed
+in this repository.
 
 Visual checks found:
 
