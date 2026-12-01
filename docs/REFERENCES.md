@@ -95,14 +95,16 @@ The manual describes a working dropdown when clicking a custom sample name.
 The observed desktop 1.6.2 checks did not open it. The Linux implementation
 retains the manual's working dropdown by user decision.
 
-## User Data import and unresolved export
+## User Data import and Linux export
 
 Desktop 1.6.2 User Data > Export opens a directory chooser titled
 “Save Beat Scholar Data”. Controlled checks left a newly created destination
 empty, including a check with a verified saved user preset in the source.
 This establishes failure for the tested arrangements, not every arrangement
-or a compatible backup format. A working Linux export would be an intentional
-difference from those observations; that choice remains pending.
+or a compatible backup format. The user chose an intentional Linux difference:
+Export writes a native backup of nested user Presets, Kits and Randomizers,
+excludes Factory content, and supports importing that backup into the
+corresponding User menu directories.
 
 A controlled direct-file import succeeded: selecting a folder containing
 `Presets/IMPORTPROBE2714.JSON` copied the file into the destination `Presets`
@@ -128,8 +130,8 @@ the Linux menu's `Randomizers` folder. The original post-import file listing
 retained `Step Randomizer/User/historyprobe.json`; the live import exercised only
 `Presets`, while the three-category import mapping comes from implementation evidence.
 The Linux status message reports copied files, failures and skipped folders;
-that feedback is an intentional addition. Export remains unimplemented pending
-the compatibility decision.
+that feedback is an intentional addition. Native export implements the chosen
+Linux backup behavior; compatibility with an original export format is not claimed.
 
 ## MIDI display on factory preset loads
 
