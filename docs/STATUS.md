@@ -20,8 +20,10 @@ expired gates while preserving live gates and carried-note releases.
 The new regression fails before the repair and passes afterwards for both
 single-event and multi-event batches. The scheduler suite passes, and the
 repaired core matches all 2,288 ordered reference MIDI events, including release
-velocities. Full rebuilt-plugin audio comparison remains pending; the installed
-release has not been replaced by this source repair.
+velocities. The rebuilt VST3 now also matches every sample across all 34 audio
+outputs over those 476,280 frames, with all 2,288 ordered MIDI events exact.
+The validated standalone and VST3 from commit `27c88b0` are installed together;
+installed hashes match the tested build. The previous pair is the sole rollback.
 
 ## Latest tutorial coverage and storage — 2026-12-01
 
@@ -43,29 +45,34 @@ match exactly across all 34 outputs and all 618 ordered MIDI events over
 952,560 frames. Their 260.2 MB of generated audio, state and logs were removed
 after verification, leaving 15.7 KB of results and reproduction commands.
 
-Ordinary validation of the pending repair still fails eight held Left/Right
-editor assertions; the other 15 executed suites pass. Plugin validation and
-standalone settings/relaunch checks at both sizes pass. The latest
-[failure-only diagnostic](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46645660933)
-reproduces stale JUCE key state while the server has the expected arrow held.
-The X connection is registered but its socket is not readable; 66/142 events
-are waiting in Xlib's client queue and the dispatch flag is set. This does not
-yet distinguish a stalled callback from repeated reposting. Continuous tracing
-has masked the failure, so no speculative product input change or replacement
-release has been installed.
+The ordinary, uninstrumented [validation run](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46652469145)
+passes all 17 executed CTest suites, pluginval strictness 10, and standalone
+settings/relaunch at 960 and 1280 pixels. The private factory suite skips in CI
+because its licensed inputs remain local. Keyboard focus now runs in a fresh
+process, separate from synchronous editor fixtures; both groups retain their
+assertions and deadlines. This resolves the combined-suite failure without a
+production input change. It does not establish which queued callback caused
+the earlier stale key state.
 
-The next validation separates synchronous editor fixtures from the keyboard
-suite, which owns a real dispatch loop. Both groups remain mandatory, with the
-same input assertions and deadlines. This tests whether inherited fixture
-messages cause the failure; it is not yet a confirmed fix. No production input
-code changes accompany the split.
+Two further local comparisons of that build cover ClockWork pattern one and
+Try Swing pattern two. All 34 outputs match exactly over 952,560 frames, as do
+all 1,592 ordered MIDI events, with factory effects retained. Their 260.4 MB of
+generated payloads were deleted immediately after recording compact results.
 
 Another 81.6 MB of completed local probe executables and screenshots were
 removed, followed by 1.24 GB of superseded audio probes and stock REAPER files
 copied into eleven completed test sandboxes. Each removed stock file matched
 the installed source byte for byte. Test configurations, projects, unique
 probes, regression source and compact results remain. Remote artifact storage
-is empty; diagnostic artifact uploads stay disabled.
+is empty after the successful candidate download; diagnostic artifact uploads
+stay disabled. Another 1.66 GB of superseded diagnostic audio, scratch disk
+images and instrumented runtime captures has been removed. The resolved Swing
+reference and candidate output were also removed after the exact comparison.
+Downloaded archives are deleted after verification, and only helpers still
+needed for remaining comparisons are retained from the packaged test suite.
+A further 539.3 MB of obsolete compiled tests and resolved normalization/audio
+captures was removed, preserving compact reports and the two still-used helpers.
+These three recent cleanup receipts account for 3.43 GB of reclaimed storage.
 
 Completed test payloads are disposable: keep a compact result and reproduction
 command, then remove generated audio, screenshots, copied runtimes and download
@@ -103,7 +110,7 @@ settled, and retain one installed-release rollback. Test source stays in Git.
 
 ## Validation
 
-Both candidate formats rebuilt after the audio restart repair. All 16 local
+Earlier validation: both candidate formats rebuilt after the audio restart repair. All 16 local
 CTest checks passed in 268.01 seconds, covering core, audio, scheduler, factory
 migration/playback, effects, ambience, state, headless editor, host validation,
 and actual-VST3 smoke, MIDI, panic and routing checks.
@@ -139,7 +146,8 @@ matching the tested artifacts and one previous pair retained for rollback.
 The standalone settings/relaunch suite previously passed, as did eight
 isolated file-chooser checks. Screenshots were inspected at the minimum and
 large window sizes. Those earlier checks used isolated development candidates; the release
-checks above identify the currently installed pair.
+checks above identify earlier installed pairs; the current pair is recorded at
+the top of this document.
 
 Selected original-plugin comparisons include:
 
