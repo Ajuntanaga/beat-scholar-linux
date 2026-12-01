@@ -4,6 +4,43 @@ from pathlib import Path
 
 path = Path(sys.argv[1]) / "modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp"
 text = path.read_text()
+if "--failure-snapshot" in sys.argv[2:]:
+    # No event-path instrumentation: even the buffered trace changes the timing
+    # enough to hide the full-suite failure. This hook is called by tests only
+    # after an assertion has already failed.
+    helper = r"""
+String bslX11FailureSnapshot()
+{
+    String result ("JUCE X11 snapshot: bitmap=");
+    for (const auto byte : Keys::keyStates)
+        result += String::toHexString ((unsigned int) (unsigned char) byte).paddedLeft ('0', 2);
+
+    XWindowSystemUtilities::ScopedXLock xLock;
+    auto* display = XWindowSystem::getInstance()->getDisplay();
+    auto* symbols = X11Symbols::getInstance();
+    const auto queuedBefore = symbols->xEventsQueued (display, QueuedAlready);
+    result << " queuedBefore=" << queuedBefore;
+    if (queuedBefore > 0)
+    {
+        XEvent event {};
+        symbols->xPeekEvent (display, &event);
+        result << " nextType=" << event.type << " nextWindow=" << (int64) event.xany.window;
+        if (event.type == 2 || event.type == KeyRelease)
+            result << " nextKeycode=" << (int) event.xkey.keycode;
+    }
+    result << " mapping=";
+    for (const auto keysym : { XK_Left, XK_Right, XK_Down })
+        result << (int) keysym << ":" << (int) symbols->xKeysymToKeycode (display, keysym) << ";";
+    result << " queuedAfterMapping=" << symbols->xEventsQueued (display, QueuedAlready);
+    return result;
+}
+
+"""
+    anchor = "static void updateKeyStates (int keycode, bool press) noexcept"
+    assert text.count(anchor) == 1
+    path.write_text(text.replace(anchor, helper + anchor))
+    raise SystemExit(0)
+
 helper = r"""
 // Do not print while dispatching events: synchronous stderr writes can hide
 // the timing-sensitive failure this diagnostic is intended to observe.

@@ -12,6 +12,12 @@
 #include <map>
 #include <tuple>
 
+#if JUCE_LINUX
+// Defined only in the disposable diagnostic JUCE checkout. Ordinary builds
+// have no hook and no event-path instrumentation.
+namespace juce { String bslX11FailureSnapshot() __attribute__((weak)); }
+#endif
+
 // Observe publication and provide deterministic convolution fixtures without factory IRs.
 struct BeatScholarLinuxProcessorTestAccess
 {
@@ -3850,6 +3856,10 @@ void testKeyboardFocus(const juce::File& output)
             check(received, label + (received ? juce::String() : ": " + inputBarrierDetail));
             if (!received && label == "JUCE receives every injected key, mouse and menu action")
             {
+               #if JUCE_LINUX
+                if (juce::bslX11FailureSnapshot != nullptr)
+                    std::cerr << juce::bslX11FailureSnapshot() << std::endl;
+               #endif
                 // Observe only after recording the timeout. A separate Xlib
                 // connection cannot consume JUCE's queued input, and this never
                 // turns a failed assertion into a retry or passing result.

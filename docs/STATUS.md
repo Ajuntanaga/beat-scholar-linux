@@ -41,9 +41,11 @@ installed release and one rollback remain available.
 Ordinary validation of the pending repair still fails eight held Left/Right
 editor assertions; the other 15 executed suites pass. A buffered X11 diagnostic
 passed all 16 executed suites, plugin validation and standalone checks, so it
-did not capture the failure. The next ordinary build records server key state
-only after an input assertion times out, using a separate X11 connection.
-Artifact reports remain disabled. No replacement release is installed.
+did not capture the failure. Ordinary run 46636008028 confirms that X11 has
+the correct editor window focused and the expected arrow held while JUCE
+reports it released. The next diagnostic snapshots JUCE's cached key bitmap,
+mapping and queued-event count only after failure; it adds no event-path
+tracing. Artifact reports remain disabled. No replacement release is installed.
 
 ## What changed
 

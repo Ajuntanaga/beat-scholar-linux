@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       trace_x11_keys:
-        description: 'Trace held-key delivery in a disposable diagnostic build'
+        description: 'Snapshot JUCE key state only after an input failure (diagnostic build)'
         type: boolean
         default: false
       upload_candidate:
@@ -69,9 +69,9 @@ jobs:
           cmake --build build/pluginval --target pluginval --parallel 2
           mkdir -p tools/bin
           cp build/pluginval/pluginval_artefacts/Release/pluginval tools/bin/pluginval
-      - name: Instrument isolated X11 key diagnostic
+      - name: Add failure-only X11 diagnostic
         if: ${{ inputs.trace_x11_keys }}
-        run: python3 tools/trace_x11_keys.py third_party/JUCE
+        run: python3 tools/trace_x11_keys.py third_party/JUCE --failure-snapshot
       - name: Configure and build VST3, standalone and tests
         id: build
         run: |
@@ -79,12 +79,6 @@ jobs:
             -DBSL_BUILD_TESTS=ON -DBSL_BUILD_PLUGIN=ON \
             -DPython3_EXECUTABLE="$GITHUB_WORKSPACE/.venv/bin/python"
           cmake --build build/ci --parallel 2
-      - name: Trace isolated held-arrow input
-        if: ${{ inputs.trace_x11_keys }}
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          BSL_TRACE_X11_KEYS=1 xvfb-run -a -s '-screen 0 1600x1200x24 -noreset' python tools/run_editor_tests.py build/ci/beat_scholar_editor_tests build/ci/editor-regression/key-trace --keyboard-focus 2>&1 | tee build/ci/x11-key-trace.log
       - name: Run core, audio, editor and actual VST3 suites
         env:
           BSL_TRACE_X11_KEYS: ${{ inputs.trace_x11_keys && '1' || '0' }}
