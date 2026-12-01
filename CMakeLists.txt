@@ -198,7 +198,14 @@ if(BSL_BUILD_PLUGIN)
                 COMMAND ${BSL_XVFB_RUN} -a --server-args=-noreset ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_editor_tests.py
                     $<TARGET_FILE:beat_scholar_editor_tests>
-                    ${CMAKE_BINARY_DIR}/editor-regression)
+                    ${CMAKE_BINARY_DIR}/editor-regression --editor-fixtures)
+            # Keyboard input owns a real dispatch loop. Start it with a fresh
+            # message queue instead of inheriting synchronous fixture timers.
+            add_test(NAME beat_scholar_editor_keyboard_focus_tests
+                COMMAND ${BSL_XVFB_RUN} -a --server-args=-noreset ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_editor_tests.py
+                    $<TARGET_FILE:beat_scholar_editor_tests>
+                    ${CMAKE_BINARY_DIR}/editor-keyboard-focus --keyboard-focus)
         else()
             message(WARNING "xvfb-run unavailable: editor tests disabled to protect the live desktop")
             add_test(NAME beat_scholar_editor_tests

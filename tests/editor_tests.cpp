@@ -13079,7 +13079,10 @@ int main(int argc, char** argv)
     testArrowTransformRequiresClick();
     testNavigationArrows(output);
     testRandomizerSurvivesStandaloneRestart(output);
-    testKeyboardFocus(output);
+    // CTest runs the real dispatch loop in its own process. Keep the default
+    // combined invocation available for diagnosing cross-fixture effects.
+    if (argc <= 2 || juce::String(argv[2]) != "--editor-fixtures")
+        testKeyboardFocus(output);
     std::cout << "Editor regression failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

@@ -72,6 +72,11 @@ no original samples or presets. GUI tests use Xvfb to avoid the desktop session.
 the editor test and reports a warning. Install the Xvfb/openbox packages above and
 reconfigure to enable it before running `ctest`.
 
+CTest runs the synchronous editor fixtures and real keyboard/menu input in
+separate processes and isolated displays. The input suite retains its original
+assertions and deadlines. A direct editor-test invocation still runs both
+together; `--editor-fixtures` and `--keyboard-focus` select the separate groups.
+
 ThreadSanitizer coverage is opt-in and is not part of the default CI run. Configure a separate build with `-DBSL_ENABLE_TSAN=ON`, build `beat_scholar_processor_tsan_tests`, then run `ctest --test-dir <build-directory> -R beat_scholar_processor_tsan_tests --output-on-failure`. This checks the processor stress cases under the sanitizer; a normal test run does not provide that coverage.
 
 ## Using and checking the standalone app

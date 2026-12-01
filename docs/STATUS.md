@@ -54,6 +54,12 @@ yet distinguish a stalled callback from repeated reposting. Continuous tracing
 has masked the failure, so no speculative product input change or replacement
 release has been installed.
 
+The next validation separates synchronous editor fixtures from the keyboard
+suite, which owns a real dispatch loop. Both groups remain mandatory, with the
+same input assertions and deadlines. This tests whether inherited fixture
+messages cause the failure; it is not yet a confirmed fix. No production input
+code changes accompany the split.
+
 Another 81.6 MB of completed local probe executables and screenshots were
 removed, followed by 1.24 GB of superseded audio probes and stock REAPER files
 copied into eleven completed test sandboxes. Each removed stock file matched
