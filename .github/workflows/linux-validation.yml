@@ -86,6 +86,8 @@ jobs:
           set -o pipefail
           BSL_TRACE_X11_KEYS=1 xvfb-run -a -s '-screen 0 1600x1200x24 -noreset' python tools/run_editor_tests.py build/ci/beat_scholar_editor_tests build/ci/editor-regression/key-trace --keyboard-focus 2>&1 | tee build/ci/x11-key-trace.log
       - name: Run core, audio, editor and actual VST3 suites
+        env:
+          BSL_TRACE_X11_KEYS: ${{ inputs.trace_x11_keys && '1' || '0' }}
         run: ctest --test-dir build/ci --output-on-failure --timeout 300 --parallel 1 --output-junit "$GITHUB_WORKSPACE/build/ci/ctest.xml"
       - name: Check Gain and Dist control reference
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
