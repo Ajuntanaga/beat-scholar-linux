@@ -5,16 +5,48 @@ from pathlib import Path
 path = Path(sys.argv[1]) / "modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp"
 text = path.read_text()
 helper = r"""
+// Do not print while dispatching events: synchronous stderr writes can hide
+// the timing-sensitive failure this diagnostic is intended to observe.
+struct BslKeyTrace
+{
+    struct Entry
+    {
+        const char* kind = nullptr;
+        unsigned long window = 0;
+        int key = 0;
+        unsigned char bitmap[32] {};
+    };
+    static constexpr unsigned capacity = 4096;
+    Entry entries[capacity];
+    unsigned count = 0;
+    const bool enabled = SystemStats::getEnvironmentVariable ("BSL_TRACE_X11_KEYS", {}) == "1";
+
+    ~BslKeyTrace()
+    {
+        if (! enabled) return;
+        const auto first = count > capacity ? count - capacity : 0;
+        fprintf (stderr, "BSL-X11 deferred events=%u retained=%u\n", count, count - first);
+        for (auto i = first; i < count; ++i)
+        {
+            const auto& entry = entries[i % capacity];
+            fprintf (stderr, "BSL-X11 %u %s window=%lu key=%d bitmap=",
+                     i + 1, entry.kind, entry.window, entry.key);
+            for (const auto byte : entry.bitmap)
+                fprintf (stderr, "%02x", (unsigned int) byte);
+            fprintf (stderr, "\n");
+        }
+    }
+};
+
 static void bslTraceKeys (const char* kind, unsigned long window, int key)
 {
-    static const bool enabled = SystemStats::getEnvironmentVariable ("BSL_TRACE_X11_KEYS", {}) == "1";
-    static int count = 0;
-    if (! enabled || count >= 1000) return;
-    ++count;
-    fprintf (stderr, "BSL-X11 %d %s window=%lu key=%d bitmap=", count, kind, window, key);
-    for (const auto byte : Keys::keyStates)
-        fprintf (stderr, "%02x", (unsigned int) (unsigned char) byte);
-    fprintf (stderr, "\n");
+    static BslKeyTrace trace;
+    if (! trace.enabled) return;
+    auto& entry = trace.entries[trace.count++ % BslKeyTrace::capacity];
+    entry.kind = kind;
+    entry.window = window;
+    entry.key = key;
+    memcpy (entry.bitmap, Keys::keyStates, sizeof (entry.bitmap));
 }
 
 """
