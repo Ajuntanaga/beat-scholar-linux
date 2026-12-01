@@ -60,6 +60,8 @@ with subprocess.Popen(["openbox"], stdout=subprocess.DEVNULL,
             launcher.chmod(0o755)
             result = subprocess.run(sys.argv[1:], timeout=180,
                                     env={**os.environ, "BSL_ISOLATED_GUI_TESTS": "1",
+                                         "BSL_TEST_X11_STATE_PROBE": str(Path(__file__).resolve().with_name("probe_x11_key_state.py")),
+                                         "BSL_TEST_PYTHON": sys.executable,
                                          "BSL_TEST_OPEN_LOG": str(Path(data_home) / "opened-url"),
                                          "PATH": str(test_bin) + os.pathsep + os.environ.get("PATH", ""),
                                          "XDG_DATA_HOME": data_home})

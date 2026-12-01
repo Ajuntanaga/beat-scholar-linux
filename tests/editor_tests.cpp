@@ -3848,6 +3848,25 @@ void testKeyboardFocus(const juce::File& output)
         if (received || juce::Time::getMillisecondCounterHiRes() >= deadline)
         {
             check(received, label + (received ? juce::String() : ": " + inputBarrierDetail));
+            if (!received && label == "JUCE receives every injected key, mouse and menu action")
+            {
+                // Observe only after recording the timeout. A separate Xlib
+                // connection cannot consume JUCE's queued input, and this never
+                // turns a failed assertion into a retry or passing result.
+                const auto probe = juce::SystemStats::getEnvironmentVariable("BSL_TEST_X11_STATE_PROBE", {});
+                const auto python = juce::SystemStats::getEnvironmentVariable("BSL_TEST_PYTHON", {});
+                juce::ChildProcess observation;
+                if (probe.isNotEmpty() && python.isNotEmpty()
+                    && observation.start(juce::StringArray { python, probe }))
+                {
+                    std::cerr << "Expected X11 focus window: "
+                              << reinterpret_cast<std::uintptr_t>(parent.getPeer()->getNativeHandle())
+                              << std::endl;
+                    if (!observation.waitForProcessToFinish(2000))
+                        observation.kill();
+                    std::cerr << observation.readAllProcessOutput() << std::endl;
+                }
+            }
             // The editor also reflects momentary shortcuts in its 20 Hz timer.
             juce::Timer::callAfterDelay(65, next);
         }

@@ -40,8 +40,10 @@ installed release and one rollback remain available.
 
 Ordinary validation of the pending repair still fails eight held Left/Right
 editor assertions; the other 15 executed suites pass. A buffered X11 diagnostic
-is running remotely with artifact uploads disabled, to capture the failure
-without synchronous per-event logging. No replacement release is installed.
+passed all 16 executed suites, plugin validation and standalone checks, so it
+did not capture the failure. The next ordinary build records server key state
+only after an input assertion times out, using a separate X11 connection.
+Artifact reports remain disabled. No replacement release is installed.
 
 ## What changed
 
