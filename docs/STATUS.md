@@ -83,6 +83,20 @@ audio, states and logs were deleted after each pass: 476.2 MB removed and
 of memory with no swap. The harness rejects any case requiring more than
 512 MiB of generated audio, so larger cases need a smaller bounded capture.
 
+Nine more full-loop comparisons now pass on the installed release: GR8 Init
+Preset, Gravitational, Astro Laid-Back, 744 Funky Break, SikBit, Perform Trap HH,
+Janky Junk, Bouncy Castle and Jungle Polyrhythm, each on its first pattern.
+All 34 outputs match sample for sample across 7,461,720 frames, with all 3,228
+ordered MIDI events exact at 44.1 kHz, 100 BPM and 512-frame blocks. Factory
+effects remain enabled as saved. No production change was needed.
+
+Each case was cleaned before the next began. The three batches generated and
+deleted 2.04 GB in total, leaving only 71.0 KB in 42 compact result/command
+files and no WAVs. This was cumulative output, never an accumulated suite;
+the per-case generated-audio cap remains 512 MiB. The largest batch peaked at
+about 1 GiB of memory, with no swap. Seven older passing full-loop reports were
+also reconciled into the index without rerunning their comparisons.
+
 Completed test payloads are disposable: keep a compact result and reproduction
 command, then remove generated audio, screenshots, copied runtimes and download
 archives. Retain unresolved comparison inputs only until the comparison is
@@ -173,13 +187,14 @@ These are bounded comparisons. They do not establish every preset, tempo,
 block size, host lifecycle or combination of controls.
 
 A historical evidence index, supplemented by the retained compact results,
-recognizes full-loop, sample-exact audio reports for 227 of 244 factory patterns
-(93.03%). The remaining entries require reconciliation or full-loop coverage;
-they are not all untested. This percentage describes recorded coverage across
-development checkpoints, not current-build certification or overall project
-completion. The frozen index remains usable after successful test payloads
-are deleted. Private factory assets and original captures are not distributed
-in this repository.
+recognizes full-loop, sample-exact audio reports for 243 of 244 factory patterns
+(99.59%). The other pattern, Bonzo 9, has a complete 476,280-frame comparison
+with 228 exact MIDI events and a maximum audio residual of 1.84e-10; it is
+excluded from the strict zero-difference count. This percentage describes
+recorded coverage across development checkpoints, not current-build
+certification or overall project completion. The frozen index remains usable
+after successful test payloads are deleted. Private factory assets and
+original captures are not distributed in this repository.
 
 Visual checks found:
 
