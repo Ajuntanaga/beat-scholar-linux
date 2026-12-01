@@ -46,8 +46,19 @@ and actual-VST3 smoke, MIDI, panic and routing checks.
 Later editor-only repairs passed their focused checks and the complete
 isolated editor suite. The latest full editor run passed in 85.04 seconds
 after the sidebar Copy correction. The 16-check integration result predates
-those later drawing changes. Remote validation of this source checkpoint is
-pending; older CI results do not validate it.
+those later drawing changes. [Remote run 46512637935](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46512637935)
+built both formats: 14 of 15 executed CTest suites passed, with the private
+factory suite skipped. The editor suite failed held Left/Right key checks.
+Pluginval strictness 10 and standalone settings/relaunch at both sizes passed.
+The unchanged editor suite subsequently passed locally.
+
+A small isolated regression reproduced an X11 event-queue stall: a synchronous
+pointer query buffered a held-key event, leaving JUCE waiting for another
+server event. The upstream JUCE queue-dispatch backport fixes that regression
+(old code fails, patched code passes). This establishes the queue defect and
+repair; whether it explains all intermittent editor failures remains to be
+confirmed by the full remote run. Integration validation of the backport is
+pending.
 
 The standalone settings/relaunch suite previously passed, as did eight
 isolated file-chooser checks. Screenshots were inspected at the minimum and

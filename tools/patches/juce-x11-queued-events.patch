@@ -1,0 +1,177 @@
+From 823a0b9d58235e5e63344efd9cac0fdb0e8bb1d1 Mon Sep 17 00:00:00 2001
+From: Tom Poole <tom@juce.com>
+Date: Mon, 19 Oct 2026 13:55:00 +0100
+Subject: [PATCH] X11: Dispatch events that a reply has already read into
+ Xlib's queue
+
+The X11 event loop wakes when the X server sends something and
+dispatches the events it finds. When Xlib waits for the reply to a
+request, it reads everything the server has sent, keeps any events in
+its own queue, and leaves nothing for the event loop to wake up for.
+Those events then wait until the server sends something else.
+
+This caused an issue when a plug-in host moved its window and
+occasionally the position of a child window would lag by a frame.
+---
+ .../native/juce_XSymbols_linux.cpp            |  1 +
+ .../native/juce_XSymbols_linux.h              |  6 ++
+ .../native/juce_XWindowSystem_linux.cpp       | 81 ++++++++++++++-----
+ .../native/juce_XWindowSystem_linux.h         |  4 +
+ 4 files changed, 70 insertions(+), 22 deletions(-)
+
+diff --git a/modules/juce_gui_basics/native/juce_XSymbols_linux.cpp b/modules/juce_gui_basics/native/juce_XSymbols_linux.cpp
+index a43590d85799..50de7ba15716 100644
+--- a/modules/juce_gui_basics/native/juce_XSymbols_linux.cpp
++++ b/modules/juce_gui_basics/native/juce_XSymbols_linux.cpp
+@@ -184,6 +184,7 @@ bool X11Symbols::loadAllSymbols()
+                        makeSymbolBinding (xSelectInput,                "XSelectInput"),
+                        makeSymbolBinding (xSendEvent,                  "XSendEvent"),
+                        makeSymbolBinding (xSetClassHint,               "XSetClassHint"),
++                       makeSymbolBinding (xSetAfterFunction,           "XSetAfterFunction"),
+                        makeSymbolBinding (xSetErrorHandler,            "XSetErrorHandler"),
+                        makeSymbolBinding (xSetIOErrorHandler,          "XSetIOErrorHandler"),
+                        makeSymbolBinding (xSetInputFocus,              "XSetInputFocus"),
+diff --git a/modules/juce_gui_basics/native/juce_XSymbols_linux.h b/modules/juce_gui_basics/native/juce_XSymbols_linux.h
+index 87f749abf39a..6255aec80981 100644
+--- a/modules/juce_gui_basics/native/juce_XSymbols_linux.h
++++ b/modules/juce_gui_basics/native/juce_XSymbols_linux.h
+@@ -474,6 +474,12 @@ class JUCE_API  X11Symbols
+                                          (::Display*, ::Window, XClassHint*),
+                                          void)
+ 
++    using XAfterFunction = int (*) (::Display*);
++
++    JUCE_GENERATE_FUNCTION_WITH_DEFAULT (XSetAfterFunction, xSetAfterFunction,
++                                         (::Display*, XAfterFunction),
++                                         XAfterFunction)
++
+     JUCE_GENERATE_FUNCTION_WITH_DEFAULT (XSetErrorHandler, xSetErrorHandler,
+                                          (XErrorHandler),
+                                          XErrorHandler)
+diff --git a/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp b/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp
+index 04ad44de3672..88b751114037 100644
+--- a/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp
++++ b/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp
+@@ -3548,34 +3548,70 @@ bool XWindowSystem::initialiseXDisplay()
+ 
+     // Setup input event handler
+     LinuxEventLoop::registerFdCallback (X11Symbols::getInstance()->xConnectionNumber (display),
+-                                        [this] (int)
+-                                        {
+-                                            do
+-                                            {
+-                                                XEvent evt;
++                                        [this] (int) { dispatchPendingEvents(); });
+ 
+-                                                {
+-                                                    XWindowSystemUtilities::ScopedXLock xLock;
++    previousAfterFunction = X11Symbols::getInstance()->xSetAfterFunction (display, afterXRequest);
+ 
+-                                                    if (! X11Symbols::getInstance()->xPending (display))
+-                                                        return;
++    return true;
++}
+ 
+-                                                    X11Symbols::getInstance()->xNextEvent (display, &evt);
+-                                                }
++void XWindowSystem::dispatchPendingEvents()
++{
++    do
++    {
++        XEvent evt;
+ 
+-                                                if (evt.type == SelectionRequest && evt.xany.window == juce_messageWindowHandle)
+-                                                {
+-                                                    ClipboardHelpers::handleSelection (evt.xselectionrequest);
+-                                                }
+-                                                else if (evt.xany.window != juce_messageWindowHandle)
+-                                                {
+-                                                    windowMessageReceive (evt);
+-                                                }
++        {
++            XWindowSystemUtilities::ScopedXLock xLock;
+ 
+-                                            } while (display != nullptr);
+-                                        });
++            if (! X11Symbols::getInstance()->xPending (display))
++                return;
+ 
+-    return true;
++            X11Symbols::getInstance()->xNextEvent (display, &evt);
++        }
++
++        if (evt.type == SelectionRequest && evt.xany.window == juce_messageWindowHandle)
++            ClipboardHelpers::handleSelection (evt.xselectionrequest);
++        else if (evt.xany.window != juce_messageWindowHandle)
++            windowMessageReceive (evt);
++
++    } while (display != nullptr);
++}
++
++// The X11 event loop wakes when the X server sends something and dispatches the events it finds.
++// When Xlib waits for the reply to a request, it reads everything the server has sent, keeps any
++// events in its own queue, and leaves nothing for the event loop to wake up for. Those events
++// then wait until the server sends something else. For example, when a plug-in host moves its
++// window, the server reports the move with a ConfigureNotify, but if a timer has just asked for
++// a window's position, that report is read along with the reply, and the child windows that follow
++// the host stay put until the server sends something else, such as a mouse movement. Posting a
++// dispatch from here, after each request, moves them straight away.
++int XWindowSystem::afterXRequest (::Display* d)
++{
++    auto* instance = getInstanceWithoutCreating();
++
++    if (instance == nullptr)
++        return 0;
++
++    if (0 < X11Symbols::getInstance()->xEventsQueued (d, QueuedAlready)
++        && ! instance->dispatchPosted.exchange (true))
++    {
++        const auto posted = MessageManager::callAsync ([]
++        {
++            if (auto* i = getInstanceWithoutCreating())
++            {
++                // Cleared before draining, so that events queued after the drain's last check
++                // trigger another post.
++                i->dispatchPosted = false;
++                i->dispatchPendingEvents();
++            }
++        });
++
++        if (! posted)
++            instance->dispatchPosted = false;
++    }
++
++    return instance->previousAfterFunction != nullptr ? instance->previousAfterFunction (d) : 0;
+ }
+ 
+ void XWindowSystem::destroyXDisplay()
+@@ -3592,6 +3628,7 @@ void XWindowSystem::destroyXDisplay()
+             X11Symbols::getInstance()->xSync (display, True);
+         }
+ 
++        X11Symbols::getInstance()->xSetAfterFunction (display, previousAfterFunction);
+         LinuxEventLoop::unregisterFdCallback (X11Symbols::getInstance()->xConnectionNumber (display));
+ 
+         {
+diff --git a/modules/juce_gui_basics/native/juce_XWindowSystem_linux.h b/modules/juce_gui_basics/native/juce_XWindowSystem_linux.h
+index 625a42e185ef..7bde2d8f2dab 100644
+--- a/modules/juce_gui_basics/native/juce_XWindowSystem_linux.h
++++ b/modules/juce_gui_basics/native/juce_XWindowSystem_linux.h
+@@ -298,6 +298,8 @@ class XWindowSystem  : public DeletedAtShutdown
+ 
+     bool initialiseXDisplay();
+     void destroyXDisplay();
++    void dispatchPendingEvents();
++    static int afterXRequest (::Display*);
+ 
+     //==============================================================================
+     ::Window getFocusWindow (::Window) const;
+@@ -363,6 +365,8 @@ class XWindowSystem  : public DeletedAtShutdown
+ 
+     XWindowSystemUtilities::Atoms atoms;
+     ::Display* display = nullptr;
++    int (*previousAfterFunction) (::Display*) = nullptr;
++    std::atomic<bool> dispatchPosted { false };
+     std::unique_ptr<DisplayVisuals> displayVisuals;
+     std::unique_ptr<XWindowSystemUtilities::XSettings> xSettings;
+ 

@@ -42,10 +42,13 @@ and effect-comparison helpers. They use generated or synthetic content.
 
 The tested JUCE version is
 [8.0.16-security](https://github.com/juce-framework/JUCE/releases/tag/8.0.16-security),
-commit `ea77444750de45e036e0279bb0291144bf8e3688`. Fetch it separately:
+commit `ea77444750de45e036e0279bb0291144bf8e3688`, with the upstream
+[X11 queued-event fix](https://github.com/juce-framework/JUCE/commit/823a0b9d58235e5e63344efd9cac0fdb0e8bb1d1).
+The backport keeps input responsive when an Xlib reply buffers pending events. Fetch and patch it separately:
 
 ```bash
 git clone --depth 1 --branch 8.0.16-security https://github.com/juce-framework/JUCE.git third_party/JUCE
+git -C third_party/JUCE apply "$PWD/tools/patches/juce-x11-queued-events.patch"
 cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBSL_BUILD_TESTS=ON -DBSL_BUILD_PLUGIN=ON
 cmake --build build/plugin --parallel 2

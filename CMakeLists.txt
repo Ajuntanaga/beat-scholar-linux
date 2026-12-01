@@ -182,8 +182,18 @@ if(BSL_BUILD_PLUGIN)
         target_include_directories(beat_scholar_editor_tests PRIVATE src third_party/JUCE/modules)
         target_compile_definitions(beat_scholar_editor_tests PRIVATE
             JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+        add_executable(beat_scholar_x11_queue_tests tests/x11_queue_tests.cpp)
+        target_link_libraries(beat_scholar_x11_queue_tests PRIVATE BeatScholarLinux)
+        target_include_directories(beat_scholar_x11_queue_tests PRIVATE third_party/JUCE/modules)
+        target_compile_definitions(beat_scholar_x11_queue_tests PRIVATE
+            JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
         find_program(BSL_XVFB_RUN xvfb-run)
         if(BSL_XVFB_RUN)
+            add_test(NAME beat_scholar_x11_queue_tests
+                COMMAND ${BSL_XVFB_RUN} -a --server-args=-noreset ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_editor_tests.py
+                    $<TARGET_FILE:beat_scholar_x11_queue_tests>)
+            set_tests_properties(beat_scholar_x11_queue_tests PROPERTIES TIMEOUT 15)
             add_test(NAME beat_scholar_editor_tests
                 COMMAND ${BSL_XVFB_RUN} -a --server-args=-noreset ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tools/run_editor_tests.py
