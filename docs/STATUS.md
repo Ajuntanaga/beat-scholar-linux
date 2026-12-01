@@ -23,6 +23,26 @@ repaired core matches all 2,288 ordered reference MIDI events, including release
 velocities. Full rebuilt-plugin audio comparison remains pending; the installed
 release has not been replaced by this source repair.
 
+## Latest tutorial coverage and storage — 2026-12-01
+
+Three additional full-loop checks of the installed aaf3593 pair match the
+original exactly across all 34 audio outputs and all 546 ordered MIDI events:
+47 RimGroove pattern one, This is Beat Scholar pattern one, and To Linear Or
+Not pattern two. Each runs beyond two complete loops at 44.1 kHz, 100 BPM and
+512-frame blocks, with factory effects retained. Total coverage in this batch
+is 1,614,060 frames. This validates the installed pair; it does not validate the
+pending loop-boundary source repair above.
+
+Generated audio, states and logs were deleted immediately after each passing
+case: 440.6 MB removed, with 23.6 KB of compact results and reproduction commands
+retained. Five superseded GitHub artifacts were also deleted (213.7 MB). The
+installed release and one rollback remain available.
+
+Ordinary validation of the pending repair still fails eight held Left/Right
+editor assertions; the other 15 executed suites pass. A buffered X11 diagnostic
+is running remotely with artifact uploads disabled, to capture the failure
+without synchronous per-event logging. No replacement release is installed.
+
 ## What changed
 
 - Audio conversion now follows the measured Pad Drive, gain, pan, fine-pitch
