@@ -35,7 +35,8 @@ notices for the Linux build remain included.
 - User Data import copies direct files into the original category roots.
   The implementation protects existing files against failed copies and
   source/destination aliases. Native export preserves nested user folders and
-  restores them into the user menus; full remote integration is pending.
+  restores them into the user menus. The round-trip state tests and remote
+  integration run pass.
 
 ## Validation
 
@@ -64,12 +65,18 @@ remaining failure; instrumented builds cannot be uploaded as candidates.
 Run [46593168342](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46593168342)
 passed the focused key diagnostic, all 16 executed CTest suites (private factory
 assets skipped), plugin validation and standalone checks. The intermittent
-held-arrow failure did not recur; a normal, uninstrumented release run is next.
+held-arrow failure did not recur. The ordinary, uninstrumented release run
+[46595825778](https://github.com/Ajuntanaga/beat-scholar-linux/actions/runs/46595825778)
+also passed, including the export repair, and produced the matching standalone
+and VST3 candidates. The downloaded pair passed local actual-VST3 smoke and
+headless standalone settings, transport, editing and restart checks. Both
+formats are now installed from that same commit, with installed hashes
+matching the tested artifacts and one previous pair retained for rollback.
 
 The standalone settings/relaunch suite previously passed, as did eight
 isolated file-chooser checks. Screenshots were inspected at the minimum and
-large window sizes. These checks use isolated development candidates and do
-not describe the installed binaries.
+large window sizes. Those earlier checks used isolated development candidates; the release
+checks above identify the currently installed pair.
 
 Selected original-plugin comparisons include:
 
@@ -136,11 +143,18 @@ Visual checks found:
   occurred during a 13-second observation. Synthetic recordings before and
   after recovery were finite and nonzero, with peak approximately 0.182 and
   RMS approximately 0.089 in both.
-- Installed standalone and VST3 binaries differ from the tested candidates.
-  Deployment remains outstanding. The live REAPER session and installed
-  artifacts have been preserved.
+- Deployment is complete for the validated pair. The open REAPER session
+  was preserved; live-session behavior after loading the new plugin has not
+  been checked in the user project.
 
 The custom-sample dropdown intentionally follows the manual's working
 behavior, as requested, despite the captured desktop version not opening it.
 Vendor update checks are outside the agreed scope. Neither difference is an
 unresolved implementation defect.
+
+## Validation storage
+
+After recording the release results, 85.0 MB of downloaded archives, extracted
+duplicates and generated test outputs were removed. Compact verification and
+installation manifests remain locally, alongside one rollback pair. Regression
+test sources remain in the repository.

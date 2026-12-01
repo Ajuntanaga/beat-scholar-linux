@@ -181,3 +181,13 @@ Cloud checks do not establish reference-video identity or physical audio quality
 
 The former `tools/modal_audit.py` remains for historical reproducibility. It is stale: its image does not mount `third_party/chowdsp_fft`, `assets/` or the newer check scripts, so it will not configure the current tree, and it exits 0 even when a step fails.
 Modal access is currently unavailable; do not run it or other paid compute jobs.
+
+## Validation storage
+
+Keep test source, small result reports and the current release plus one rollback
+copy. After reviewing a successful run, remove its generated audio, temporary
+captures, downloaded archives and obsolete build products. Retain a failing
+fixture only while it is needed to repair or reproduce the failure. GitHub
+artifacts expire after one day; download only the files needed for the current
+check. Never remove user projects, custom samples or reference originals as
+part of test cleanup.
