@@ -118,6 +118,11 @@ A further 539.3 MB of obsolete compiled tests and resolved normalization/audio
 captures was removed, preserving compact reports and the two still-used helpers.
 These four recent cleanup receipts account for 3.43 GB of reclaimed storage.
 
+A subsequent cleanup removed 403 MB across 5,091 completed GUI/MIDI test files
+and duplicate stock REAPER resources. The stock resources matched the installed
+originals by SHA-256, and active-file checks passed before deletion. Compact
+verdicts, regression source, original references and the sole rollback remain.
+
 Unapologetic and Drummer Soundcheck pattern one now also match through two
 complete loops each, closing earlier four-second capture limits. All 34 audio
 outputs and all 650 ordered MIDI events match exactly over 1,746,360 frames at
