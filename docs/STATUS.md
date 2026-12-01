@@ -56,9 +56,10 @@ A small isolated regression reproduced an X11 event-queue stall: a synchronous
 pointer query buffered a held-key event, leaving JUCE waiting for another
 server event. The upstream JUCE queue-dispatch backport fixes that regression
 (old code fails, patched code passes). This establishes the queue defect and
-repair; whether it explains all intermittent editor failures remains to be
-confirmed by the full remote run. Integration validation of the backport is
-pending.
+repair. Remote run 46557485530 passed that regression but retained the eight
+Left/Right editor failures. All 15 other executed CTest suites passed; the
+private factory suite skipped. An opt-in bounded X11 trace diagnoses the
+remaining failure; instrumented builds cannot be uploaded as candidates.
 
 The standalone settings/relaunch suite previously passed, as did eight
 isolated file-chooser checks. Screenshots were inspected at the minimum and

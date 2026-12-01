@@ -43,6 +43,7 @@
 !/tools/measure_effect_parity.py
 !/tools/migrate_factory_content.py
 !/tools/modal_effect_parity_verdict.py
+!/tools/trace_x11_keys.py
 !/tools/run_editor_tests.py
 !/tools/run_standalone_settings_test.py
 !/tools/modal_audit.py
